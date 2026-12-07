@@ -983,3 +983,86 @@ async def test_a_whole_second_applied_date_does_not_measure_a_response_within_th
     # The true applied date lies somewhere in 09:00:00-09:00:01: the order is unknown.
     assert report.response.responded == 1
     assert report.response.days_to_first_response.n == 0
+
+
+async def test_a_past_report_reads_only_the_replayed_events(
+    factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = await replay(session, jobs["A"], [(0, S.SAVED), (1, S.APPLIED)])
+        for offset in range(30):
+            await update_application(
+                session, application, ApplicationPatch(note=f"Note {offset}"), now=day(5 + offset)
+            )
+        await session.commit()
+    returned: list[int] = []
+    execute = AsyncSession.execute
+
+    async def counting_execute(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        frozen = (await execute(self, *args, **kwargs)).freeze()
+        returned.append(len(frozen().all()))
+        return frozen()
+
+    monkeypatch.setattr(AsyncSession, "execute", counting_execute)
+
+    report = await report_for(factory, as_of=day(2))
+
+    assert report.summary.applied == 1
+    # Two events were recorded by day 2; the thirty notes after it are not read.
+    assert returned == [2]
+
+
+async def test_a_history_without_a_tracked_start_begins_at_its_first_from_stage(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        imported = Application(
+            job_id=jobs["A"],
+            stage="interview",
+            stage_changed_at=day(3),
+            created_at=day(0),
+            updated_at=day(3),
+        )
+        session.add(imported)
+        await session.flush()
+        # Out-of-band timeline without a tracked event; sequence and time disagree.
+        session.add_all(
+            [
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=1,
+                    event_type="note_added",
+                    note="Imported",
+                    created_at=day(2),
+                ),
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=2,
+                    event_type="stage_changed",
+                    from_stage="saved",
+                    to_stage="applied",
+                    created_at=day(1),
+                ),
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=3,
+                    event_type="stage_changed",
+                    from_stage="applied",
+                    to_stage="interview",
+                    created_at=day(3),
+                ),
+            ]
+        )
+        await session.commit()
+
+    early = await report_for(factory, as_of=day(1.5))
+    late = await report_for(factory, as_of=day(4))
+
+    # Nothing is replayed on day 1.5: it was still in the stage its first move left.
+    assert early.outcomes.in_progress == {"saved": 1, "applied": 0, "interview": 0}
+    assert [step.reached for step in early.funnel] == [1, 0, 0, 0, 0]
+    # Later it was saved from day 0, applied on day 1 and interviewed on day 3.
+    assert late.time_in_stage[0].closed.median_days == 1.0
+    assert late.response.days_to_first_response.median_days == 2.0
