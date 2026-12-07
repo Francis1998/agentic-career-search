@@ -343,8 +343,9 @@ and never a newly scheduled round:
 
 TEXT values are escaped (`\`, `;`, `,`, line breaks), other control characters dropped and
 lines folded at 75 octets without splitting UTF-8 characters, exactly like the follow-up
-feed. Notes, e-mail addresses and phone numbers are never included. Subscribe through
-one stable base URL (UIDs derive from it).
+feed. Notes, e-mail addresses and phone numbers are never included, and neither are
+links that embed credentials (`https://user:password@...`). Subscribe through one stable
+base URL (UIDs derive from it).
 
 ### Errors
 
@@ -441,7 +442,9 @@ $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
   previous version can still read every timeline. The migration is idempotent, so a
   database created by app startup and stamped at the baseline upgrades cleanly.
 - `contacts` and `interviews` use SQLite `AUTOINCREMENT`: the id of a deleted interview
-  (its calendar UID) or contact (a timeline reference) is never reused.
+  (its calendar UID) or contact (a timeline reference) is never reused, even after a
+  downgrade and a new upgrade (the upgrade seeds the counters from the ids the kept
+  timeline events mention).
 
 ## How it fits with the rest of the project
 

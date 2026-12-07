@@ -253,7 +253,8 @@ A read-only iCalendar (RFC 5545) feed with one 30-minute, free (`TRANSP:TRANSPAR
 event per application with a follow-up, soonest first. It takes the list filters
 (`follow_up` narrows within scheduled follow-ups) and `limit` (1–10,000, default 1,000).
 The title is `<next action or "Follow up"> - <title> at <company>`; the description holds
-the stage, applied date, posting link and application link, **never your notes**. Text
+the stage, applied date, posting link and application link, **never your notes** (and
+never a posting link that embeds credentials). Text
 values are escaped (`\`, `;`, `,`, line breaks), other control characters are dropped,
 and lines are folded at 75 octets without splitting UTF-8 characters. Each event's UID is
 stable per application and `SEQUENCE` is its latest timeline sequence, so calendar apps

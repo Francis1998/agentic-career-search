@@ -33,7 +33,8 @@ def upgrade() -> None:
     Idempotent: databases created by the app's ``create_all`` (then stamped at the
     initial revision) may already have these tables. ``contacts`` and ``interviews`` use
     SQLite ``AUTOINCREMENT`` so a deleted row's id (a calendar UID, a timeline reference)
-    is never handed to a new row.
+    is never handed to a new row, also after a downgrade (see
+    :func:`_restore_id_watermarks`).
     """
 
     op.create_table(
@@ -128,6 +129,7 @@ def upgrade() -> None:
         unique=False,
         if_not_exists=True,
     )
+    _restore_id_watermarks()
 
 
 _EVENT_TYPES = (
@@ -139,6 +141,51 @@ _EVENT_TYPES = (
     "contact_unlinked",
 )
 """Timeline event types this revision introduced."""
+
+
+def _restore_id_watermarks() -> None:
+    """Keep the ids that existing timelines mention out of reach of new rows (SQLite).
+
+    A downgrade drops these tables, and with them SQLite's ``AUTOINCREMENT`` counters, but
+    keeps their timeline events. Seeding ``sqlite_sequence`` with the highest
+    ``interview_id`` / ``contact_id`` those events mention means a later upgrade never
+    hands a new interview an old calendar UID or a new contact an id the timeline uses.
+    """
+
+    bind = op.get_bind()
+    if bind.dialect.name != "sqlite":
+        return
+    events = sa.table(
+        "application_events",
+        sa.column("event_type", sa.String(length=32)),
+        sa.column("note", sa.Text()),
+        sa.column("changes", sa.JSON()),
+    )
+    keys = {"interviews": "interview_id", "contacts": "contact_id"}
+    highest = dict.fromkeys(keys, 0)
+    rows = bind.execute(
+        sa.select(events.c.changes).where(
+            sa.or_(events.c.event_type.in_(_EVENT_TYPES), events.c.note.in_(_EVENT_TYPES))
+        )
+    )
+    for (changes,) in rows:
+        if not isinstance(changes, dict):
+            continue
+        for table, key in keys.items():
+            value = changes.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                highest[table] = max(highest[table], value)
+    sequence = sa.table("sqlite_sequence", sa.column("name", sa.Text()), sa.column("seq"))
+    for table, value in highest.items():
+        if value <= 0:
+            continue
+        current = bind.execute(
+            sa.select(sequence.c.seq).where(sequence.c.name == table)
+        ).scalar_one_or_none()
+        if current is None:
+            bind.execute(sequence.insert().values(name=table, seq=value))
+        elif int(current) < value:
+            bind.execute(sequence.update().where(sequence.c.name == table).values(seq=value))
 
 
 def downgrade() -> None:
