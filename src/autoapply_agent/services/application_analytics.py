@@ -177,6 +177,8 @@ class TrackedHistory:
             :func:`applied_date`).
         entries: Stage path up to ``as_of``, oldest first (never empty).
         last_activity_at: Latest timeline event of any kind up to ``as_of``.
+        applied_at_margin: How far after ``applied_at`` the true instant may lie (one
+            second for a whole-second value from an event payload, else zero).
     """
 
     application_id: int
@@ -191,6 +193,7 @@ class TrackedHistory:
     applied_at: datetime | None
     entries: tuple[StageEntry, ...]
     last_activity_at: datetime
+    applied_at_margin: timedelta = timedelta(0)
 
 
 @dataclass(slots=True, frozen=True)
@@ -207,6 +210,9 @@ class Progress:
         first_response_at: When that first move out of an ``applied`` visit happened.
         rejected_from: For a rejected application, the stage it left (``unknown`` when
             it was tracked as rejected).
+        applied_margin: Uncertainty of ``applied_on`` (see
+            :attr:`TrackedHistory.applied_at_margin`); a response time is only measured
+            when the response comes at least this long after ``applied_on``.
     """
 
     current: ApplicationStage
@@ -215,6 +221,7 @@ class Progress:
     responded: bool
     first_response_at: datetime | None
     rejected_from: str | None
+    applied_margin: timedelta = timedelta(0)
 
 
 # ---------------------------------------------------------------------------
@@ -379,15 +386,26 @@ def stage_path(
     return tuple(entries)
 
 
-def _recorded_instant(value: object) -> datetime | None:
-    """Parse an applied date stored in an event payload (anything unparsable is unset)."""
+_EXACT = timedelta(0)
+WHOLE_SECOND_MARGIN = timedelta(seconds=1)
+"""Uncertainty of a whole-second applied date in a payload (older ones were truncated)."""
+
+
+def _recorded_instant(value: object) -> tuple[datetime | None, timedelta]:
+    """Parse an applied date stored in an event payload, with its uncertainty.
+
+    Anything unparsable is unset. Tracker versions before fractional seconds were kept
+    stored applied dates truncated to the second, so a whole-second value only says that
+    the instant lies within that second.
+    """
 
     if not isinstance(value, str):
-        return None
+        return None, _EXACT
     try:
-        return as_utc(datetime.fromisoformat(value))
+        moment = as_utc(datetime.fromisoformat(value))
     except (ValueError, OverflowError):
-        return None
+        return None, _EXACT
+    return moment, WHOLE_SECOND_MARGIN if moment.microsecond == 0 else _EXACT
 
 
 def _applied_change(event: _Event) -> dict[str, Any] | None:
@@ -402,7 +420,7 @@ def _applied_change(event: _Event) -> dict[str, Any] | None:
 
 def applied_date(
     events: Sequence[_Event], replayed: int, column: datetime | None
-) -> datetime | None:
+) -> tuple[datetime | None, timedelta]:
     """The applied date after the first ``replayed`` events of an application.
 
     The ``tracked`` event holds the starting value (``{"applied_at": "..."}``, absent
@@ -418,24 +436,25 @@ def applied_date(
         column: The application's current ``applied_at``.
 
     Returns:
-        The applied date at that point of the timeline, or None.
+        The applied date at that point of the timeline (or None) and how far after it
+        the true instant may lie (see :func:`_recorded_instant`).
     """
 
     tracked = next(
         (event for event in events if event[0] == ApplicationEventType.TRACKED.value), None
     )
-    value: datetime | None
+    recorded: tuple[datetime | None, timedelta]
     if tracked is not None:
         start = tracked[3] if isinstance(tracked[3], dict) else {}
-        value = _recorded_instant(start.get("applied_at"))
+        recorded = _recorded_instant(start.get("applied_at"))
     else:
         first = next((change for event in events if (change := _applied_change(event))), None)
-        value = _recorded_instant(first.get("from")) if first is not None else column
+        recorded = _recorded_instant(first.get("from")) if first is not None else (column, _EXACT)
     for event in events[:replayed]:
         change = _applied_change(event)
         if change is not None:
-            value = _recorded_instant(change.get("to"))
-    return value
+            recorded = _recorded_instant(change.get("to"))
+    return recorded
 
 
 def progress(history: TrackedHistory, as_of: datetime) -> Progress:
@@ -465,10 +484,13 @@ def progress(history: TrackedHistory, as_of: datetime) -> Progress:
     applied_on: datetime | None = None
     responded = False
     first_response_at: datetime | None = None
+    applied_margin = timedelta(0)
     if start is not None:
         applied_at = as_utc(history.applied_at) if history.applied_at is not None else None
-        applied_on = applied_at if applied_at is not None and applied_at <= as_of else None
-        applied_on = applied_on or entries[start].at
+        if applied_at is not None and applied_at <= as_of:
+            applied_on, applied_margin = applied_at, history.applied_at_margin
+        else:
+            applied_on = entries[start].at
         if entries[start].stage is not ApplicationStage.APPLIED:
             # Tracked (or first recorded) past applied: a response with an unknown date.
             responded = True
@@ -501,6 +523,7 @@ def progress(history: TrackedHistory, as_of: datetime) -> Progress:
         responded=responded,
         first_response_at=first_response_at,
         rejected_from=rejected_from,
+        applied_margin=applied_margin,
     )
 
 
@@ -660,11 +683,14 @@ def _response(items: Sequence[Progress], as_of: datetime) -> ResponseRead:
         item for item in applied if not item.responded and item.current is ApplicationStage.APPLIED
     ]
     # A response recorded before the applied date (an applied_at entered later than the
-    # move) has no meaningful duration and is left out of the timing.
+    # move), or within the uncertainty of a whole-second applied date, has no meaningful
+    # duration and is left out of the timing.
     durations = [
         _days(item.first_response_at - item.applied_on)
         for item in applied
-        if item.first_response_at is not None and item.applied_on is not None
+        if item.first_response_at is not None
+        and item.applied_on is not None
+        and item.first_response_at - item.applied_on >= item.applied_margin
     ]
     waits = [
         max(0.0, _days(as_of - item.applied_on)) for item in awaiting if item.applied_on is not None
@@ -675,7 +701,7 @@ def _response(items: Sequence[Progress], as_of: datetime) -> ResponseRead:
         positive=positive,
         negative=responded - positive,
         awaiting=len(awaiting),
-        days_to_first_response=_closed_summary([days for days in durations if days >= 0]),
+        days_to_first_response=_closed_summary(durations),
         awaiting_days=_open_summary(waits),
     )
 
@@ -1035,7 +1061,7 @@ async def load_histories(
         own = replayed_prefix(recorded, moment)
         # The applied date as the timeline recorded it up to as_of (a later PATCH that
         # backdates it does not rewrite a past report).
-        applied_at = applied_date(recorded, len(own), applied_at)
+        applied_at, applied_margin = applied_date(recorded, len(own), applied_at)
         histories.append(
             TrackedHistory(
                 application_id=application_id,
@@ -1053,6 +1079,7 @@ async def load_histories(
                     fallback=(_stage(stage) or ApplicationStage.SAVED, created),
                 ),
                 last_activity_at=max((as_utc(event[2]) for event in own), default=created),
+                applied_at_margin=applied_margin,
             )
         )
     return histories

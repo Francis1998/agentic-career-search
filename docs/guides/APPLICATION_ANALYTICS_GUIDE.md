@@ -410,7 +410,14 @@ application archived after `as_of` is hidden unless `include_archived=true`.
   `saved` is not), every visit is timed and the current stage decides the outcome.
 - **Unusual data.** An `applied_at` later than the recorded response has no response time
   (it is left out of the timing, not counted as zero). An application without stage
-  events counts with its current stage from the moment it was tracked.
+  events counts with its current stage from the moment it was tracked, and one without a
+  `tracked` event keeps its `applied_at` until an event changes it.
+- **Sub-second precision.** Event payloads keep fractional seconds; older ones truncated
+  applied dates to the second, so a whole-second applied date only says the instant lies
+  within that second, and a response inside that second gets no response time.
+- **Concurrent writes.** Each history is replayed in the order events were recorded, up
+  to the first event recorded after `as_of`: a write stamped slightly earlier than the
+  event before it never shows up in a past report without that event.
 
 ## Performance
 

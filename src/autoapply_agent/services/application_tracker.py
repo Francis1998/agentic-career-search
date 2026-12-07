@@ -38,7 +38,7 @@ from autoapply_agent.services.application_stages import (
     ApplicationStage,
     check_transition,
 )
-from autoapply_agent.services.job_export import rfc3339
+from autoapply_agent.services.job_export import rfc3339_exact
 from autoapply_agent.services.job_search import as_utc
 
 MAX_NOTES_CHARS = 10_000
@@ -264,9 +264,13 @@ def _utc(value: datetime | None) -> datetime | None:
 
 
 def _instant(value: datetime | None) -> str | None:
-    """RFC 3339 rendering of an optional timestamp for event ``changes``."""
+    """RFC 3339 rendering of an optional timestamp for event ``changes``.
 
-    return rfc3339(value) if value is not None else None
+    Fractional seconds are kept, so replaying the timeline (the analytics do) gets the
+    exact instant back.
+    """
+
+    return rfc3339_exact(value) if value is not None else None
 
 
 def _same_instant(left: datetime | None, right: datetime | None) -> bool:

@@ -226,7 +226,9 @@ application, unique), `event_type` (`tracked`, `stage_changed`, `updated`, `note
 `interview_deleted`, `contact_linked`, `contact_updated` and `contact_unlinked` events of
 the [interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md#timeline-events)),
 `from_stage`, `to_stage`, `note`, `changes`, `created_at`. Events are never edited or
-deleted by the API.
+deleted by the API. Dates in `changes` (`applied_at`, `next_action_at`) are RFC 3339 UTC
+and keep fractional seconds when the value has them (earlier versions truncated them to
+the second), so the [analytics](APPLICATION_ANALYTICS_GUIDE.md) can replay them exactly.
 
 ### `POST /applications/{id}/archive` and `/unarchive`
 
