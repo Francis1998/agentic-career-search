@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
@@ -9,9 +10,11 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine as create_sync_engine
 from sqlalchemy import inspect, text
+from sqlalchemy.orm import Session
 
 from alembic import command
 from autoapply_agent.db.base import Base
+from autoapply_agent.db.models import Application, ApplicationEvent, Job, Run
 from autoapply_agent.db.session import create_engine
 from tests.integration.test_applications_migration import _schema
 from tests.integration.test_jobs_schema_indexes import _alembic_config
@@ -19,6 +22,15 @@ from tests.integration.test_jobs_schema_indexes import _alembic_config
 TABLES = {"contacts", "application_contacts", "interviews", "interview_interviewers"}
 REVISION = "b8d4f6a2c913"
 PREVIOUS_HEAD = "f5c8a2d71b39"
+PRE_INTERVIEW_EVENT_TYPES = {
+    "tracked",
+    "stage_changed",
+    "updated",
+    "note_added",
+    "archived",
+    "unarchived",
+}
+"""Timeline event types the code before this migration can parse."""
 
 
 def _diff(database_url: str) -> list[object]:
@@ -135,3 +147,64 @@ async def test_app_created_database_upgrades_after_stamping_the_baseline(tmp_pat
 
     assert _diff(f"sqlite:///{db_path}") == []
     assert _autoincrement_tables(f"sqlite:///{db_path}") == {"contacts", "interviews"}
+
+
+def test_downgrade_keeps_interview_and_contact_events_readable_by_older_code(
+    tmp_path: Path,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+    engine = create_sync_engine(database_url)
+    with Session(engine) as session, session.begin():
+        session.add(Run(id="run-a", status="completed"))
+        session.add(
+            Job(
+                run_id="run-a",
+                title="Engineer",
+                url="https://example.com/1",
+                score=0.5,
+                plan_steps=[],
+            )
+        )
+        session.flush()
+        session.add(Application(job_id=1, stage="interview"))
+        session.flush()
+        for sequence, event_type, changes in (
+            (1, "tracked", {"job_id": 1}),
+            (
+                2,
+                "contact_linked",
+                {"contact_id": 1, "name": "Sam Lee", "relationship": "recruiter"},
+            ),
+            (3, "interview_scheduled", {"interview_id": 1, "round": 1, "kind": "phone"}),
+            (4, "stage_changed", None),
+        ):
+            session.add(
+                ApplicationEvent(
+                    application_id=1, sequence=sequence, event_type=event_type, changes=changes
+                )
+            )
+    engine.dispose()
+
+    command.downgrade(config, PREVIOUS_HEAD)
+
+    engine = create_sync_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT sequence, event_type, note, changes FROM application_events "
+                    "ORDER BY sequence"
+                )
+            ).all()
+    finally:
+        engine.dispose()
+    assert [(row[0], row[1], row[2]) for row in rows] == [
+        (1, "tracked", None),
+        (2, "note_added", "contact_linked"),
+        (3, "note_added", "interview_scheduled"),
+        (4, "stage_changed", None),
+    ]
+    assert json.loads(rows[2][3]) == {"interview_id": 1, "round": 1, "kind": "phone"}
+    assert {row[1] for row in rows} <= PRE_INTERVIEW_EVENT_TYPES
