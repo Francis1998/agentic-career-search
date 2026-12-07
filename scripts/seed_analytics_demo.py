@@ -9,8 +9,9 @@ Captures 32 demo jobs from four sources and replays each application's stage pat
 through the application tracker (the service behind ``POST /applications`` and
 ``PATCH /applications/{id}``) with timestamps over the last ten weeks, so
 ``GET /applications/analytics`` has a real stage history to analyse. Stated pay goes
-through the extractor discovery uses. Seed an empty database: the script refuses to
-run twice.
+through the extractor discovery uses. The script only seeds an empty database: it
+refuses one that already holds applications, jobs, runs or source configs, so demo
+data never mixes into real results.
 """
 
 from __future__ import annotations
@@ -95,7 +96,7 @@ async def seed_analytics_demo() -> int:
         The number of applications tracked.
 
     Raises:
-        SystemExit: If the database already tracks applications.
+        SystemExit: If the database already holds applications, jobs, runs or sources.
     """
 
     engine = create_engine(settings.database_url)
@@ -103,8 +104,12 @@ async def seed_analytics_demo() -> int:
         await connection.run_sync(Base.metadata.create_all)
     now = utc_now()
     async with create_session_factory(engine)() as session:
-        if await session.scalar(select(func.count()).select_from(Application)):
-            raise SystemExit("this database already tracks applications; seed an empty one")
+        for model in (Application, Job, Run, SourceConfig):
+            if await session.scalar(select(func.count()).select_from(model)):
+                raise SystemExit(
+                    f"this database already holds {model.__tablename__}; demo data would mix "
+                    "into your results, so seed an empty one"
+                )
         sources = [
             SourceConfig(name=name, source_type=kind, base_url=url) for name, kind, url in SOURCES
         ]
