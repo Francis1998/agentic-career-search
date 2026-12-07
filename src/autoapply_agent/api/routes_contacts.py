@@ -15,6 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from pydantic_core import PydanticCustomError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from autoapply_agent.api.deps import Clock, get_clock, get_session
 from autoapply_agent.api.tracker_common import (
@@ -194,7 +195,7 @@ async def get_contact(
 @router.patch(
     "/contacts/{contact_id}",
     response_model=ContactRead,
-    responses={**_CONTACT_NOT_FOUND, 409: {"description": "Deleted by another request"}},
+    responses=_CONTACT_NOT_FOUND,
 )
 async def update_contact_entry(
     contact_id: ContactId,
@@ -215,8 +216,15 @@ async def update_contact_entry(
     """
 
     contact = await _load_contact(session, contact_id)
-    async with commit_or_conflict(session):
+    try:
         changed = update_contact(contact, payload.values(), now=clock())
+        await session.commit()
+    except StaleDataError:
+        # The UPDATE matched no row: another request deleted the contact meanwhile.
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="contact not found"
+        ) from None
     if changed:
         logger.info("contact_updated contact_id=%d", contact.id)
     return (await _views(session, [contact]))[0]

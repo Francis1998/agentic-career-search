@@ -33,6 +33,7 @@ from autoapply_agent.services.application_export import (
 )
 from autoapply_agent.services.interviews import InterviewRecord, ends_at, local_iso, zone_of
 from autoapply_agent.services.job_export import neutralize_csv_cell, rfc3339, safe_http_url
+from autoapply_agent.services.job_search import as_utc
 
 INTERVIEW_CSV_COLUMNS: tuple[str, ...] = (
     "interview_id",
@@ -168,6 +169,15 @@ def _description(record: InterviewRecord, application_link: str, interview_link:
     return "\n".join(lines)
 
 
+def _last_modified(record: InterviewRecord) -> datetime:
+    """When anything the event shows last changed: the interview, its application (the
+    stage in the description) or an interviewer (name and title)."""
+
+    moments = [record.interview.updated_at, record.application.updated_at]
+    moments.extend(contact.updated_at for contact in record.interviewers)
+    return max(as_utc(moment) for moment in moments if moment is not None)
+
+
 def render_interview_calendar(
     records: Sequence[InterviewRecord],
     *,
@@ -226,7 +236,7 @@ def render_interview_calendar(
                 f"SEQUENCE:{interview.sequence}",
                 f"CATEGORIES:Interview,{ics_escape(interview.kind)}",
                 f"CREATED:{ics_datetime(interview.created_at)}",
-                f"LAST-MODIFIED:{ics_datetime(interview.updated_at)}",
+                f"LAST-MODIFIED:{ics_datetime(_last_modified(record))}",
                 f"TRANSP:{'TRANSPARENT' if cancelled else 'OPAQUE'}",
             ]
         )

@@ -49,6 +49,7 @@ from autoapply_agent.services.interviews import (
     InterviewRecord,
     InterviewWhen,
     OutcomeStatusError,
+    RoundLimitError,
     StartTimeError,
     checked_start,
     delete_interview,
@@ -144,11 +145,11 @@ class InterviewQuery:
         )
 
 
-def _start_invalid(exc: StartTimeError, value: datetime | None, timezone: str) -> NoReturn:
-    """Raise the ``422`` of a start that cannot be stored."""
+def _start_invalid(exc: StartTimeError, value: datetime | None) -> NoReturn:
+    """Raise the ``422`` of a start that cannot be stored (reads no ORM state)."""
 
     if exc.field == "timezone":
-        invalid(("body", "timezone"), exc.error_type, str(exc), timezone)
+        invalid(("body", "timezone"), exc.error_type, str(exc), exc.zone_name)
     shown = value.isoformat() if value is not None else None
     invalid(("body", "starts_at"), exc.error_type, str(exc), shown)
 
@@ -222,13 +223,16 @@ async def create_interview(
     try:
         values["starts_at"] = checked_start(payload.starts_at, payload.timezone, now=now)
     except StartTimeError as exc:
-        _start_invalid(exc, payload.starts_at, payload.timezone)
+        _start_invalid(exc, payload.starts_at)
     try:
         async with commit_or_conflict(session):
             interview, _, event = await schedule_interview(session, application, values, now=now)
     except InterviewerNotFoundError as exc:
         await session.rollback()
         raise _not_found(exc) from None
+    except RoundLimitError as exc:
+        await session.rollback()
+        invalid(("body", "round"), "round_limit", str(exc), None)
     _log(application.id, event.event_type, event.sequence)
     response.headers["Location"] = str(
         request.url_for("get_interview_entry", interview_id=interview.id)
@@ -397,7 +401,7 @@ async def interview_calendar(
 
     now = clock()
     page = await list_interviews(
-        session, query.filters(when), now=now, limit=limit, latest_first=True
+        session, query.filters(when), now=now, limit=limit, nearest_first=True
     )
     document = render_interview_calendar(
         page.items,
@@ -476,7 +480,7 @@ async def update_interview_entry(
             )
     except StartTimeError as exc:
         await session.rollback()
-        _start_invalid(exc, payload.starts_at, payload.timezone or record.interview.timezone)
+        _start_invalid(exc, payload.starts_at)
     except OutcomeStatusError as exc:
         await session.rollback()
         invalid(("body",), "interview_outcome_status", str(exc), None)

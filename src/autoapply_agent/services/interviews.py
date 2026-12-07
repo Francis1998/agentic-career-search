@@ -25,7 +25,7 @@ from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Select, delete, func, select
+from sqlalchemy import ColumnElement, Select, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import (
@@ -126,12 +126,18 @@ class StartTimeError(ValueError):
     Attributes:
         field: The request field at fault (``starts_at`` or ``timezone``).
         error_type: Stable error type (``local_time_nonexistent``, ``starts_at_range`` ...).
+        zone_name: The time zone the start was read in.
     """
 
-    def __init__(self, field: str, error_type: str, message: str) -> None:
+    def __init__(self, field: str, error_type: str, message: str, *, zone_name: str) -> None:
         self.field = field
         self.error_type = error_type
+        self.zone_name = zone_name
         super().__init__(message)
+
+
+class RoundLimitError(ValueError):
+    """The application already has round :data:`MAX_ROUND`; the next one needs a number."""
 
 
 class OutcomeStatusError(ValueError):
@@ -250,20 +256,28 @@ def checked_start(value: datetime, zone_name: str, *, now: datetime) -> datetime
     try:
         zone = load_zone(zone_name)
     except CronError as exc:
-        raise StartTimeError("timezone", "timezone_invalid", str(exc)) from None
+        raise StartTimeError(
+            "timezone", "timezone_invalid", str(exc), zone_name=zone_name
+        ) from None
     try:
         instant = resolve_start(value, zone)
     except LocalTimeError as exc:
-        raise StartTimeError("starts_at", "local_time_nonexistent", str(exc)) from None
+        raise StartTimeError(
+            "starts_at", "local_time_nonexistent", str(exc), zone_name=zone_name
+        ) from None
     except OverflowError:
         raise StartTimeError(
-            "starts_at", "datetime_utc_range", "Datetime is outside the supported range"
+            "starts_at",
+            "datetime_utc_range",
+            "Datetime is outside the supported range",
+            zone_name=zone_name,
         ) from None
     if instant < EARLIEST_START or instant > as_utc(now) + MAX_START_AHEAD:
         raise StartTimeError(
             "starts_at",
             "starts_at_range",
             f"starts_at must be between 2000-01-01 and {MAX_START_AHEAD.days} days from now",
+            zone_name=zone_name,
         )
     return instant
 
@@ -487,7 +501,7 @@ async def list_interviews(
     now: datetime,
     limit: int | None,
     offset: int = 0,
-    latest_first: bool = False,
+    nearest_first: bool = False,
 ) -> InterviewPage:
     """Return one page of matching interviews, the total and the window applied.
 
@@ -497,8 +511,9 @@ async def list_interviews(
         now: Reference time of ``when`` and ``days``.
         limit: Maximum number of interviews (None: all).
         offset: Number of matches to skip.
-        latest_first: Order by start, latest first, whatever ``when`` is (the calendar
-            feed: its cap then drops the oldest history, never upcoming rounds).
+        nearest_first: Upcoming rounds soonest first, then past rounds most recent
+            first, whatever ``when`` is (the calendar feed: its cap drops the oldest
+            history and the most distant rounds, never the next ones).
 
     Returns:
         Page ordered soonest first (``past``: most recent first); ``id`` breaks ties.
@@ -512,7 +527,16 @@ async def list_interviews(
         .join(Application, Application.id == Interview.application_id)
         .where(*conditions)
     )
-    if latest_first or filters.when is InterviewWhen.PAST:
+    moment = as_utc(now)
+    if nearest_first:
+        upcoming = Interview.starts_at >= moment
+        order: tuple[ColumnElement[Any], ...] = (
+            case((upcoming, 0), else_=1).asc(),
+            case((upcoming, Interview.starts_at), else_=None).asc(),
+            Interview.starts_at.desc(),
+            Interview.id.asc(),
+        )
+    elif filters.when is InterviewWhen.PAST:
         order = (Interview.starts_at.desc(), Interview.id.desc())
     else:
         order = (Interview.starts_at.asc(), Interview.id.asc())
@@ -529,12 +553,23 @@ async def list_interviews(
 
 
 async def next_round(session: AsyncSession, application_id: int) -> int:
-    """One past the application's highest round (1 for its first interview)."""
+    """One past the application's highest round (1 for its first interview).
 
-    highest = await session.scalar(
-        select(func.max(Interview.round)).where(Interview.application_id == application_id)
+    Raises:
+        RoundLimitError: If the application already has round :data:`MAX_ROUND`.
+    """
+
+    highest = int(
+        await session.scalar(
+            select(func.max(Interview.round)).where(Interview.application_id == application_id)
+        )
+        or 0
     )
-    return min(int(highest or 0) + 1, MAX_ROUND)
+    if highest >= MAX_ROUND:
+        raise RoundLimitError(
+            f"the application already has round {MAX_ROUND}; send an explicit round (1-{MAX_ROUND})"
+        )
+    return highest + 1
 
 
 # ---------------------------------------------------------------------------
