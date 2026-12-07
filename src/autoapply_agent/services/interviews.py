@@ -20,10 +20,9 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from enum import StrEnum
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, Select, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,7 +62,6 @@ MAX_INTERVIEW_NOTES_CHARS = 10_000
 MAX_WINDOW_DAYS = 366
 EARLIEST_START = datetime(2000, 1, 1, tzinfo=UTC)
 MAX_START_AHEAD = timedelta(days=730)
-UTC_ZONE = ZoneInfo("UTC")
 ACTIVE_STATUSES: tuple[InterviewStatus, ...] = (
     InterviewStatus.SCHEDULED,
     InterviewStatus.RESCHEDULED,
@@ -180,7 +178,7 @@ class InterviewFilters:
 
     when: InterviewWhen = InterviewWhen.UPCOMING
     days: int | None = None
-    zone: ZoneInfo = UTC_ZONE
+    zone: tzinfo = UTC
     statuses: tuple[InterviewStatus, ...] = ()
     kinds: tuple[InterviewKind, ...] = ()
     outcomes: tuple[InterviewOutcome, ...] = ()
@@ -214,7 +212,17 @@ class InterviewPage:
 # ---------------------------------------------------------------------------
 
 
-def resolve_start(value: datetime, zone: ZoneInfo) -> datetime:
+def zone_named(name: str) -> tzinfo:
+    """The time zone called ``name``; ``UTC`` needs no time zone database.
+
+    Raises:
+        CronError: If ``name`` is not a known IANA time zone.
+    """
+
+    return UTC if name == "UTC" else load_zone(name)
+
+
+def resolve_start(value: datetime, zone: tzinfo) -> datetime:
     """Turn a requested start into an aware UTC instant.
 
     A value with a UTC offset is that instant. A value without one is a wall-clock time
@@ -233,7 +241,7 @@ def resolve_start(value: datetime, zone: ZoneInfo) -> datetime:
     if instant.astimezone(zone).replace(tzinfo=None) != value.replace(tzinfo=None, fold=0):
         raise LocalTimeError(
             f"{value.replace(tzinfo=None).isoformat(timespec='minutes')} does not exist in "
-            f"{zone.key} (clocks spring forward); pick another time or give a UTC offset"
+            f"{zone} (clocks spring forward); pick another time or give a UTC offset"
         )
     return instant
 
@@ -254,7 +262,7 @@ def checked_start(value: datetime, zone_name: str, *, now: datetime) -> datetime
     """
 
     try:
-        zone = load_zone(zone_name)
+        zone = zone_named(zone_name)
     except CronError as exc:
         raise StartTimeError(
             "timezone", "timezone_invalid", str(exc), zone_name=zone_name
@@ -288,22 +296,28 @@ def ends_at(interview: Interview) -> datetime:
     return as_utc(interview.starts_at) + timedelta(minutes=interview.duration_minutes)
 
 
-def zone_of(interview: Interview) -> ZoneInfo:
+def zone_of(interview: Interview) -> tzinfo:
     """The interview's time zone (UTC if this machine's tz database lacks it)."""
 
     try:
-        return load_zone(interview.timezone)
+        return zone_named(interview.timezone)
     except CronError:
-        return UTC_ZONE
+        return UTC
 
 
-def local_iso(instant: datetime, zone: ZoneInfo) -> str:
-    """ISO 8601 wall-clock time of ``instant`` in ``zone`` with its UTC offset."""
+def local_iso(instant: datetime, zone: tzinfo) -> str:
+    """ISO 8601 wall-clock time of ``instant`` in ``zone`` with its UTC offset.
 
-    return as_utc(instant).astimezone(zone).isoformat(timespec="minutes")
+    Minutes for whole-minute times (``2026-12-10T10:00-08:00``), otherwise the full
+    precision of the start, so a 10:00:45 start never reads as 10:00.
+    """
+
+    local = as_utc(instant).astimezone(zone)
+    whole_minute = local.second == 0 and local.microsecond == 0
+    return local.isoformat(timespec="minutes" if whole_minute else "auto")
 
 
-def day_start(now: datetime, zone: ZoneInfo, offset_days: int) -> datetime:
+def day_start(now: datetime, zone: tzinfo, offset_days: int) -> datetime:
     """UTC instant at which local calendar day ``today + offset_days`` starts in ``zone``.
 
     Days are calendar days, so a window keeps whole local days across a daylight-saving
@@ -316,7 +330,7 @@ def day_start(now: datetime, zone: ZoneInfo, offset_days: int) -> datetime:
 
 
 def interview_window(
-    when: InterviewWhen, now: datetime, *, days: int | None, zone: ZoneInfo
+    when: InterviewWhen, now: datetime, *, days: int | None, zone: tzinfo
 ) -> tuple[datetime | None, datetime | None]:
     """``[start, end)`` bounds of ``starts_at`` for a list (None: unbounded)."""
 
