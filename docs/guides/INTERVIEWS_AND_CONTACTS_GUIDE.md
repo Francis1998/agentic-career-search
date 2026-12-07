@@ -179,10 +179,10 @@ Every change lands in the application's append-only timeline
 
 | Event | `changes` |
 |---|---|
-| `interview_scheduled` | `interview_id`, `round`, `kind`, `starts_at`, `timezone`, `status`, `interviewer_contact_ids` |
+| `interview_scheduled` | `interview_id` and the initial value of every recorded field that is set (`round`, `kind`, `title`, `starts_at`, `timezone`, `duration_minutes`, `location`, `meeting_url`, `status`, `outcome`) plus `interviewer_contact_ids` |
 | `interview_updated` | `interview_id` and `{field: {from, to}}` for the time, zone, duration, place, status, outcome, round, kind, title or interviewers |
-| `interview_deleted` | `interview_id`, `round`, `kind`, `starts_at`, `status` |
-| `contact_linked` / `contact_unlinked` | `contact_id`, `name`, `relationship` |
+| `interview_deleted` | `interview_id`, `round`, `kind`, `starts_at`, `status`, `outcome` |
+| `contact_linked` / `contact_unlinked` | `contact_id`, `name`, `relationship` and the link's `note` when set |
 | `contact_updated` | `contact_id`, `name` and `{from, to}` for `relationship` / `note` |
 
 Editing interview `notes` alone records no event (notes are a scratchpad, like the
@@ -311,7 +311,7 @@ Interview object: `id`, `application_id`, `round`, `kind`, `title`, `status`,
 | `application_id` | - | One application's rounds |
 | `contact_id` | - | Rounds this contact interviews on |
 | `include_archived` | false | Include rounds of archived applications |
-| `limit`, `offset` | 50, 0 | `limit` 1-500 (export: optional cap 1-100,000; calendar: 1-10,000, default 1,000) |
+| `limit`, `offset` | 50, 0 | `limit` 1-500 (export: optional cap 1-100,000; calendar: 1-10,000, default 1,000, keeping the latest-starting rounds) |
 
 ### Export
 
@@ -327,7 +327,8 @@ JSON is an array of interview objects.
 ### Calendar feed
 
 `GET /interviews/calendar.ics` is an RFC 5545 calendar named `<APP_NAME> interviews` with
-one `VEVENT` per interview:
+one `VEVENT` per interview, latest start first, so its `limit` drops the oldest history
+and never a newly scheduled round:
 
 | Property | Value |
 |---|---|
@@ -394,12 +395,12 @@ $ curl -s -X PATCH localhost:8792/interviews/1 -H "$CT" -d '{"status": "complete
 {"status":"completed","outcome":"advanced","sequence":1,"stage_suggestion":{"current_stage":"applied","suggested_stage":"interview","path":["interview"]}}
 $ curl -s -X PATCH localhost:8792/applications/1 -H "$CT" -d '{"stage": "interview"}' | jq -c '{stage, allowed_stages}'
 {"stage":"interview","allowed_stages":["offer","rejected"]}
-$ curl -s localhost:8792/applications/1/events | jq -r '.[] | "\(.sequence) \(.event_type) \(.to_stage // (.changes | del(.interview_id, .contact_id) | tojson))"'
+$ curl -s localhost:8792/applications/1/events | jq -r '.[] | "\(.sequence) \(.event_type) \(.to_stage // (.changes | del(.interview_id, .contact_id, .timezone, .meeting_url) | tojson))"'
 1 tracked applied
 2 contact_linked {"name":"Sam Lee","relationship":"recruiter"}
 3 contact_linked {"name":"Priya Nair","relationship":"hiring_manager"}
-4 interview_scheduled {"round":1,"kind":"technical","starts_at":"2026-12-09T18:00:00Z","timezone":"America/Los_Angeles","status":"scheduled","interviewer_contact_ids":[2]}
-5 interview_scheduled {"round":2,"kind":"onsite","starts_at":"2026-12-15T17:30:00Z","timezone":"America/Los_Angeles","status":"scheduled","interviewer_contact_ids":[2,1]}
+4 interview_scheduled {"round":1,"kind":"technical","title":"System design","starts_at":"2026-12-09T18:00:00Z","duration_minutes":60,"status":"scheduled","outcome":"pending","interviewer_contact_ids":[2]}
+5 interview_scheduled {"round":2,"kind":"onsite","starts_at":"2026-12-15T17:30:00Z","duration_minutes":240,"location":"Acme HQ, 500 Market St; Floor 12","status":"scheduled","outcome":"pending","interviewer_contact_ids":[2,1]}
 6 interview_updated {"status":{"from":"scheduled","to":"completed"},"outcome":{"from":"pending","to":"advanced"}}
 7 stage_changed interview
 ```
@@ -409,18 +410,18 @@ a higher `SEQUENCE`, so a subscribed calendar removes it:
 
 ```text
 $ curl -s localhost:8792/interviews/calendar.ics | perl -0pe 's/\r\n //g; s/\r//g' | grep -E '^(DTSTART|SUMMARY|STATUS|SEQUENCE)'
-DTSTART:20261209T180000Z
-SUMMARY:Technical interview (round 1): System design - Senior Python Engineer at Acme Robotics
-STATUS:CONFIRMED
-SEQUENCE:1
-DTSTART:20261210T160000Z
-SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
-STATUS:CANCELLED
-SEQUENCE:1
 DTSTART:20261215T173000Z
 SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
 STATUS:CONFIRMED
 SEQUENCE:0
+DTSTART:20261210T160000Z
+SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
+STATUS:CANCELLED
+SEQUENCE:1
+DTSTART:20261209T180000Z
+SUMMARY:Technical interview (round 1): System design - Senior Python Engineer at Acme Robotics
+STATUS:CONFIRMED
+SEQUENCE:1
 $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
 {"detail":"contact 2 is still linked to 1 application and listed as an interviewer on 2 interviews; unlink it from those applications and remove it from those interviews' interviewer_contact_ids first"}  HTTP 409
 ```

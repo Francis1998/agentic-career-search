@@ -178,7 +178,7 @@ legal `path`) that you apply with `PATCH /applications/{id}`.
 | `GET` | `/interviews` | Across applications: `when=upcoming\|past\|all`, `days` (1–366 calendar days of `timezone`), `timezone`, `status` / `kind` / `outcome` (repeatable), `application_id`, `contact_id`, `include_archived`, `limit` 1–500 / `offset`; `X-Total-Count`, `X-Window-Start` / `X-Window-End` |
 | `GET` / `PATCH` / `DELETE` | `/interviews/{interview_id}` | One round; reschedule / record the result (bumps `sequence`); delete (`204`) |
 | `GET` | `/interviews/export?format=csv\|json` | Attachment (default `when=all`), CSV-injection safe, `X-Total-Count` |
-| `GET` | `/interviews/calendar.ics` | iCalendar feed (default `when=all`, `limit` ≤ 10,000): UTC times, stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`; never notes, e-mail addresses or phone numbers |
+| `GET` | `/interviews/calendar.ics` | iCalendar feed (default `when=all`, latest start first, `limit` ≤ 10,000, default 1,000): UTC times, stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`; never notes, e-mail addresses or phone numbers |
 
 - `POST /applications/{id}/interviews` body `{kind, starts_at, timezone?, duration_minutes?,
   round?, title?, location?, meeting_url?, status?, outcome?, notes?,
