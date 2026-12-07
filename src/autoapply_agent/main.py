@@ -128,7 +128,9 @@ from autoapply_agent.adapters.yello import YelloAdapter
 from autoapply_agent.adapters.ziprecruiter import ZiprecruiterAdapter
 from autoapply_agent.adapters.zoho_recruit import ZohoRecruitAdapter
 from autoapply_agent.api.routes_applications import router as applications_router
+from autoapply_agent.api.routes_contacts import router as contacts_router
 from autoapply_agent.api.routes_health import router as health_router
+from autoapply_agent.api.routes_interviews import router as interviews_router
 from autoapply_agent.api.routes_jobs import router as jobs_router
 from autoapply_agent.api.routes_match import router as match_router
 from autoapply_agent.api.routes_runs import router as runs_router
@@ -160,6 +162,8 @@ def _create_api_router() -> APIRouter:
     router.include_router(jobs_router)
     router.include_router(match_router)
     router.include_router(applications_router)
+    router.include_router(interviews_router)
+    router.include_router(contacts_router)
     router.include_router(schedules_router)
     return router
 

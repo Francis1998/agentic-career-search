@@ -5,7 +5,10 @@ Tracks captured jobs (:class:`~autoapply_agent.db.models.Job`) through
 table. Every stage move is validated by the single state machine in
 :mod:`~autoapply_agent.services.application_stages` and every change is appended to
 ``application_events`` (stage moves, follow-up and applied-date changes, timeline notes,
-archiving), so the history of an application can be audited and is never rewritten.
+archiving, and the interviews and contacts recorded by
+:mod:`~autoapply_agent.services.interviews` and
+:mod:`~autoapply_agent.services.contacts`), so the history of an application can be
+audited and is never rewritten.
 
 The HTTP routes (``/applications``) write through this module; the read-only MCP tools
 only use its queries. Nothing here submits an application, contacts an employer or
@@ -23,13 +26,19 @@ from typing import Any, Final
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from autoapply_agent.db.models import Application, ApplicationEvent, Job
+from autoapply_agent.db.models import (
+    Application,
+    ApplicationEvent,
+    Job,
+    SourceConfig,
+    SourceType,
+)
 from autoapply_agent.services.application_stages import (
     PIPELINE_ORDER,
     ApplicationStage,
     check_transition,
 )
-from autoapply_agent.services.job_export import rfc3339
+from autoapply_agent.services.job_export import rfc3339_exact
 from autoapply_agent.services.job_search import as_utc
 
 MAX_NOTES_CHARS = 10_000
@@ -52,6 +61,12 @@ class ApplicationEventType(StrEnum):
     NOTE_ADDED = "note_added"
     ARCHIVED = "archived"
     UNARCHIVED = "unarchived"
+    INTERVIEW_SCHEDULED = "interview_scheduled"
+    INTERVIEW_UPDATED = "interview_updated"
+    INTERVIEW_DELETED = "interview_deleted"
+    CONTACT_LINKED = "contact_linked"
+    CONTACT_UPDATED = "contact_updated"
+    CONTACT_UNLINKED = "contact_unlinked"
 
 
 class FollowUpStatus(StrEnum):
@@ -125,13 +140,17 @@ class AlreadyTrackedError(Exception):
 
 @dataclass(slots=True, frozen=True)
 class ApplicationFilters:
-    """Filters shared by the list, board, export and calendar endpoints.
+    """Filters shared by the list, board, export, calendar and analytics endpoints.
 
     Attributes:
         stages: Keep these stages only (empty keeps every stage).
         company: Case-insensitive substring of the job's company.
         q: Whitespace-separated terms; each must match the job's title, company or
             location, or the application's notes or next action.
+        source: Only jobs captured by a source config of this adapter type.
+        source_config_id: Only jobs captured by this source config.
+        applied_after: Only applications whose ``applied_at`` is at or after this instant.
+        applied_before: Only applications whose ``applied_at`` is before this instant.
         follow_up: Follow-up filter (see :class:`FollowUpFilter`).
         due_within_days: Horizon of ``follow_up=due``.
         include_archived: Whether archived applications are included.
@@ -142,6 +161,10 @@ class ApplicationFilters:
     stages: tuple[ApplicationStage, ...] = ()
     company: str | None = None
     q: str | None = None
+    source: SourceType | None = None
+    source_config_id: int | None = None
+    applied_after: datetime | None = None
+    applied_before: datetime | None = None
     follow_up: FollowUpFilter | None = None
     due_within_days: int = DUE_SOON_DAYS
     include_archived: bool = False
@@ -241,9 +264,13 @@ def _utc(value: datetime | None) -> datetime | None:
 
 
 def _instant(value: datetime | None) -> str | None:
-    """RFC 3339 rendering of an optional timestamp for event ``changes``."""
+    """RFC 3339 rendering of an optional timestamp for event ``changes``.
 
-    return rfc3339(value) if value is not None else None
+    Fractional seconds are kept, so replaying the timeline (the analytics do) gets the
+    exact instant back.
+    """
+
+    return rfc3339_exact(value) if value is not None else None
 
 
 def _same_instant(left: datetime | None, right: datetime | None) -> bool:
@@ -520,6 +547,42 @@ async def update_application(
     return event
 
 
+async def begin_application_write(session: AsyncSession, application: Application) -> int:
+    """Start a write that records an event on ``application``; return its revision.
+
+    For the interview and contact trackers: call it before validating the write, then
+    record the event with :func:`record_application_event` at ``revision + 1`` so a
+    write that lost a race is rejected exactly like a stage move (see
+    :func:`_reload_for_write`).
+    """
+
+    return await _reload_for_write(session, application)
+
+
+async def record_application_event(
+    session: AsyncSession,
+    application: Application,
+    event_type: ApplicationEventType,
+    *,
+    sequence: int,
+    now: datetime,
+    changes: dict[str, Any],
+) -> ApplicationEvent:
+    """Append an interview or contact event to the timeline and touch ``updated_at``.
+
+    Raises:
+        sqlalchemy.exc.IntegrityError: When the event is flushed, if another request
+            changed the application after :func:`begin_application_write` (roll back
+            and retry).
+    """
+
+    event = await _append_event(
+        session, application, event_type, sequence=sequence, now=now, changes=changes
+    )
+    application.updated_at = now
+    return event
+
+
 async def set_archived(
     session: AsyncSession,
     application: Application,
@@ -614,6 +677,18 @@ def build_conditions(
                 Application.next_action.icontains(term, autoescape=True),
             )
         )
+    if filters.source is not None:
+        conditions.append(
+            Job.source_config_id.in_(
+                select(SourceConfig.id).where(SourceConfig.source_type == filters.source.value)
+            )
+        )
+    if filters.source_config_id is not None:
+        conditions.append(Job.source_config_id == filters.source_config_id)
+    if filters.applied_after is not None:
+        conditions.append(Application.applied_at >= as_utc(filters.applied_after))
+    if filters.applied_before is not None:
+        conditions.append(Application.applied_at < as_utc(filters.applied_before))
     moment = as_utc(now)
     if filters.follow_up is FollowUpFilter.OVERDUE:
         conditions.append(Application.next_action_at < moment)

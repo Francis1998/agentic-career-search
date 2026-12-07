@@ -38,12 +38,15 @@ MODERN = "2026-07-28"
 SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 READ_ONLY_TOOLS = [
+    "application_analytics",
     "explain_job_score",
     "get_application",
     "get_job",
     "get_run",
     "get_schedule",
     "list_applications",
+    "list_contacts",
+    "list_interviews",
     "list_runs",
     "list_schedules",
     "list_sources",

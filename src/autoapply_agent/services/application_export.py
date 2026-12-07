@@ -7,7 +7,8 @@
 * The follow-up calendar is an iCalendar (RFC 5545) document with one ``VEVENT`` per
   application that has a follow-up: TEXT values are escaped (backslash, ``;``, ``,``,
   line breaks), other control characters are dropped and content lines are folded at
-  75 octets without splitting a UTF-8 sequence. Notes are never included.
+  75 octets without splitting a UTF-8 sequence. Notes are never included, and neither
+  are links that embed credentials.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from autoapply_agent.db.models import Application, Job
 from autoapply_agent.schemas.applications import ApplicationRead
@@ -164,11 +166,23 @@ def ics_datetime(value: datetime) -> str:
     )
 
 
-def _uri(value: str | None) -> str | None:
-    """Return an http(s) URL that is safe as a raw URI property value, else None."""
+def ics_uri(value: str | None) -> str | None:
+    """Return an http(s) URL that is safe to publish in a calendar feed, else None.
+
+    Calendar feeds are shared with calendar apps and services, so a link must work as a
+    raw URI property value (no spaces or control characters) and must not carry
+    credentials (``https://user:password@host/...``).
+    """
 
     link = safe_http_url(value)
-    return link if link is not None and not _URI_UNSAFE.search(link) else None
+    if link is None or _URI_UNSAFE.search(link):
+        return None
+    try:
+        parts = urlsplit(link)
+        has_credentials = parts.username is not None or parts.password is not None
+    except ValueError:
+        return None
+    return None if has_credentials else link
 
 
 def follow_up_summary(application: Application, job: Job) -> str:
@@ -222,7 +236,7 @@ def render_follow_up_calendar(
         description = [f"Stage: {application.stage}"]
         if application.applied_at is not None:
             description.append(f"Applied: {rfc3339(application.applied_at)}")
-        posting = _uri(job.url)
+        posting = ics_uri(job.url)
         if posting is not None:
             description.append(f"Posting: {posting}")
         description.append(f"Application: {link}")

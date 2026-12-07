@@ -174,6 +174,9 @@ a double submit (two requests tracking the same job at once) gets the same answe
 | `stage` | all | Repeat for several: `?stage=applied&stage=interview` |
 | `company` | — | Case-insensitive substring of the job's company (≤ 256) |
 | `q` | — | Space-separated terms (≤ 200 characters); each must match the job title, company or location, or the notes or next action |
+| `source` | — | Adapter type of the job's source config, e.g. `greenhouse` |
+| `source_config_id` | — | Only jobs captured by this source config |
+| `applied_after`, `applied_before` | — | `applied_at` in `[applied_after, applied_before)`; ISO-8601 dates or date-times (naive = UTC); applications without `applied_at` are left out; `422` unless `applied_before` is later |
 | `follow_up` | — | `overdue`; `due` (before now + `due_within_days`, overdue included); `scheduled` (any follow-up); `none` |
 | `due_within_days` | 7 | 0–366, horizon of `follow_up=due` |
 | `include_archived` | false | Include archived applications |
@@ -219,8 +222,13 @@ body.
 
 Oldest first. Each event: `id`, `application_id`, `sequence` (1, 2, 3... per
 application, unique), `event_type` (`tracked`, `stage_changed`, `updated`, `note_added`,
-`archived`, `unarchived`), `from_stage`, `to_stage`, `note`, `changes`, `created_at`.
-Events are never edited or deleted by the API.
+`archived`, `unarchived`, and the `interview_scheduled`, `interview_updated`,
+`interview_deleted`, `contact_linked`, `contact_updated` and `contact_unlinked` events of
+the [interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md#timeline-events)),
+`from_stage`, `to_stage`, `note`, `changes`, `created_at`. Events are never edited or
+deleted by the API. Dates in `changes` (`applied_at`, `next_action_at`) are RFC 3339 UTC
+and keep fractional seconds when the value has them (earlier versions truncated them to
+the second), so the [analytics](APPLICATION_ANALYTICS_GUIDE.md) can replay them exactly.
 
 ### `POST /applications/{id}/archive` and `/unarchive`
 
@@ -247,7 +255,8 @@ A read-only iCalendar (RFC 5545) feed with one 30-minute, free (`TRANSP:TRANSPAR
 event per application with a follow-up, soonest first. It takes the list filters
 (`follow_up` narrows within scheduled follow-ups) and `limit` (1–10,000, default 1,000).
 The title is `<next action or "Follow up"> - <title> at <company>`; the description holds
-the stage, applied date, posting link and application link, **never your notes**. Text
+the stage, applied date, posting link and application link, **never your notes** (and
+never a posting link that embeds credentials). Text
 values are escaped (`\`, `;`, `,`, line breaks), other control characters are dropped,
 and lines are folded at 75 octets without splitting UTF-8 characters. Each event's UID is
 stable per application and `SEQUENCE` is its latest timeline sequence, so calendar apps
@@ -262,11 +271,13 @@ archives an application):
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_applications` | The `GET /applications` filters: `stage` (array), `company`, `q`, `follow_up`, `due_within_days`, `include_archived`, `job_id`, `sort`; `limit` (default 10, max 50), `offset` | `total`, paging (`next_offset`), `stage_counts` (the board counts), `follow_ups` counts and the applications (notes cut to a 280-character preview, `notes_truncated`) |
+| `list_applications` | The `GET /applications` filters: `stage` (array), `company`, `q`, `source`, `source_config_id`, `applied_after`, `applied_before`, `follow_up`, `due_within_days`, `include_archived`, `job_id`, `sort`; `limit` (default 10, max 50), `offset` | `total`, paging (`next_offset`), `stage_counts` (the board counts), `follow_ups` counts and the applications (notes cut to a 280-character preview, `notes_truncated`) |
 | `get_application` | `application_id`; `event_limit` (1–200, default 20) | The application with its full notes, `event_count`, `events_truncated` and its most recent timeline events |
+| `application_analytics` | The scope filters plus `as_of`, `timezone`, `stale_after_days`, `weeks`, `top`, `stale_limit` | The [analytics report](APPLICATION_ANALYTICS_GUIDE.md): funnel, rates with n and Wilson intervals, response times, breakdowns, cohorts, stale applications |
 
 Example prompts: "Which of my applications have overdue follow-ups?", "Show my pipeline
-board", "What happened with application 3?". To move a card, use the HTTP API yourself.
+board", "What happened with application 3?", "Which sources got me interviews?". To move a
+card, use the HTTP API yourself.
 
 ## Worked example with real output
 
@@ -333,6 +344,10 @@ with a leading `'` in the CSV so a spreadsheet never evaluates it.
   [APPLICATION_STAGE_TRACKER_GUIDE.md](APPLICATION_STAGE_TRACKER_GUIDE.md)) keeps working
   for in-process agent loops and enforces the same transitions.
 - **Assistants**: the MCP tools read the same queries as `GET /applications`.
+- **Interviews and contacts**: record interview rounds (with an iCalendar feed) and the
+  recruiters, hiring managers and referrers of each card; see
+  [INTERVIEWS_AND_CONTACTS_GUIDE.md](INTERVIEWS_AND_CONTACTS_GUIDE.md). Scheduling an
+  interview suggests a stage move but never makes it.
 
 ## Safety and privacy
 
@@ -380,10 +395,15 @@ to.
 
 ## Limitations and roadmap
 
+- Funnel, conversion, response-time, breakdown and cohort analytics over this history now
+  live in `GET /applications/analytics`: see the
+  [application analytics guide](APPLICATION_ANALYTICS_GUIDE.md).
 - Single user, no authentication of its own (like the rest of the API).
 - Tracks captured jobs only; manual cards for jobs found elsewhere are a possible follow-up.
 - No reminders are pushed (email or notifications); use the calendar feed or
   `follow_up=due`.
-- No contacts, documents or interview rounds per card yet (JobSync and Huntr offer them).
+- Contacts and interview rounds per card are covered by the
+  [interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md); documents
+  (resumes, cover letters) per card are not supported yet.
 - Optional LLM summaries of a timeline (for example with GPT-6.2 Sol, Claude Opus 5.5 or
   Gemini 4 Neon) are not part of this feature; stage moves stay deterministic.

@@ -119,9 +119,11 @@ offset are UTC. Errors are `{"detail": ...}`.
   job, or another capture of the same posting URL, is already tracked; `422` invalid fields
   (`notes` ≤ 10,000, `note` ≤ 2,000, `next_action` ≤ 200 single-line, `applied_at` not in
   the future, unknown fields).
-- `GET /applications` filters `stage` (repeatable), `company`, `q`,
-  `follow_up=overdue|due|scheduled|none`, `due_within_days` (0–366, default 7),
-  `include_archived`, `job_id`, `sort=updated|created|next_action|applied|score`,
+- `GET /applications` filters `stage` (repeatable), `company`, `q`, `source` (adapter
+  type, e.g. `greenhouse`), `source_config_id`, `applied_after` / `applied_before`
+  (`applied_at` in `[after, before)`; dates or date-times, naive = UTC; `422` when
+  `before <= after`), `follow_up=overdue|due|scheduled|none`, `due_within_days` (0–366,
+  default 7), `include_archived`, `job_id`, `sort=updated|created|next_action|applied|score`,
   `limit` (1–500, default 50) / `offset`; total in `X-Total-Count`.
 - `GET /applications/board` same filters + `per_stage` (1–100, default 20): six stage
   columns in pipeline order with counts and cards, plus `follow_ups` counts.
@@ -137,8 +139,63 @@ offset are UTC. Errors are `{"detail": ...}`.
   (1–100,000): attachment, CSV-injection safe, `X-Total-Count`.
 - `GET /applications/calendar.ics` list filters + `limit` (1–10,000, default 1,000):
   iCalendar feed of follow-ups (30-minute free events; notes never included).
+- `GET /applications/analytics` job-search analytics from the recorded stage history:
+  funnel, stage-to-stage conversion, response / interview / offer rates (each with
+  `numerator`, `denominator` = n, Wilson 95 % `ci_low` / `ci_high`, `small_sample` when
+  n < 5), days to first response (median, p75), time in stage (closed and open visits),
+  outcomes and the stage each rejection left, breakdowns by `source`, `company`,
+  `score_band`, `remote` and `pay_range`, weekly ISO-week cohorts, stale applications and
+  `caveats`. Scope filters `company`, `q`, `source`, `source_config_id`, `applied_after`,
+  `applied_before`, `include_archived`; plus `as_of` (default now; 1900-01-01 to 9999-01-01 UTC), `timezone` (IANA,
+  default `UTC`), `stale_after_days` (1–365, default 14), `weeks` (1–104, default 12),
+  `top` (1–100, default 10), `stale_limit` (0–200, default 20) and
+  `format=json|csv|markdown` (tidy CSV-injection-safe attachment, or `text/markdown`);
+  `422` for an unknown time zone or an out-of-range date-time.
 
-Details: [Application Tracker Guide](guides/APPLICATION_TRACKER_GUIDE.md).
+Details: [Application Tracker Guide](guides/APPLICATION_TRACKER_GUIDE.md) and
+[Application Analytics Guide](guides/APPLICATION_ANALYTICS_GUIDE.md).
+
+## Interviews and contacts
+
+Interview rounds and the people behind tracked applications (local bookkeeping only:
+nothing books a meeting, sends an invitation or messages anyone). Every change appends
+`interview_scheduled` / `interview_updated` / `interview_deleted` / `contact_linked` /
+`contact_updated` / `contact_unlinked` to the application's timeline; a write that loses a
+race is `409 application was changed by another request; retry`. Scheduling never moves a
+stage: each interview carries a `stage_suggestion` (`current_stage`, `suggested_stage`,
+legal `path`) that you apply with `PATCH /applications/{id}`.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/contacts` | Add a contact (`name`, `title`, `company`, `email`, `phone`, `profile_url`, `notes`, `tags`) → `201` + `Location` |
+| `GET` | `/contacts` | List (`q`, `company`, `tag`, `application_id`, `relationship`, `sort=name\|updated\|created`, `limit` 1–500 / `offset`; `X-Total-Count`) |
+| `GET` / `PATCH` / `DELETE` | `/contacts/{contact_id}` | One contact with its linked applications and `interview_ids`; change (`null` clears, not `name`); delete (`204`, `409` while linked or an interviewer) |
+| `GET` | `/applications/{id}/contacts` | Contacts linked to an application with their relationship |
+| `PUT` | `/applications/{id}/contacts/{contact_id}` | Link with `{relationship, note?}` (`recruiter`, `hiring_manager`, `interviewer`, `referrer`, `other`): `201` new, `200` existing |
+| `DELETE` | `/applications/{id}/contacts/{contact_id}` | Unlink (`204`; `404` when not linked) |
+| `POST` | `/applications/{id}/interviews` | Record a round → `201` + `Location` |
+| `GET` | `/applications/{id}/interviews` | The application's rounds, earliest first |
+| `GET` | `/interviews` | Across applications: `when=upcoming\|past\|all`, `days` (1–366 calendar days of `timezone`), `timezone`, `status` / `kind` / `outcome` (repeatable), `application_id`, `contact_id`, `include_archived`, `limit` 1–500 / `offset`; `X-Total-Count`, `X-Window-Start` / `X-Window-End` |
+| `GET` / `PATCH` / `DELETE` | `/interviews/{interview_id}` | One round; reschedule / record the result (bumps `sequence`); delete (`204`) |
+| `GET` | `/interviews/export?format=csv\|json` | Attachment (default `when=all`), CSV-injection safe, `X-Total-Count` |
+| `GET` | `/interviews/calendar.ics` | iCalendar feed (default `when=all`, nearest rounds first, `limit` ≤ 10,000, default 1,000): UTC times, stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`; never notes, e-mail addresses or phone numbers |
+
+- `POST /applications/{id}/interviews` body `{kind, starts_at, timezone?, duration_minutes?,
+  round?, title?, location?, meeting_url?, status?, outcome?, notes?,
+  interviewer_contact_ids?}`: `kind` `recruiter_screen|phone|technical|take_home|onsite|panel|final|other`;
+  `starts_at` with an offset is an instant, without one it is wall-clock time in the IANA
+  `timezone` (default `UTC`; a spring-forward gap is `422 local_time_nonexistent`, a
+  repeated hour is its first occurrence), 2000-01-01 to 730 days ahead; `duration_minutes`
+  1–10,080 (default 60); `round` 1–50 (default next; `422 round_limit` after 50); `meeting_url` http(s) only;
+  `status` `scheduled|rescheduled|completed|cancelled|no_show`, `outcome`
+  `pending|advanced|rejected|offer` (`advanced`/`offer` need `completed`, `rejected` needs
+  `completed`, `cancelled` or `no_show`); ≤ 20 interviewer contact ids (unknown → `404`).
+- `PATCH /interviews/{id}` takes any of those fields; `timezone` needs `starts_at` in the
+  same request; `null` clears `title`, `location`, `meeting_url`, `notes` only.
+- `when=upcoming` (default) lists `scheduled` / `rescheduled` rounds starting now or later,
+  soonest first; `past` started before now (most recent first); `all` earliest first.
+
+Details: [Interviews and Contacts Guide](guides/INTERVIEWS_AND_CONTACTS_GUIDE.md).
 
 ## Schedules
 
@@ -192,13 +249,16 @@ handshake.
 | `get_run` | `GET /runs/{run_id}` + the most recent `GET /runs/{run_id}/events` |
 | `list_sources` | `GET /source-configs`, with job counts |
 | `match_resume_to_jobs` | `POST /jobs/match` (same ranking; `limit` ≤ 50) |
+| `application_analytics` | `GET /applications/analytics` (same parameters; JSON report) |
 | `list_applications` | `GET /applications` (same filters; `limit` ≤ 50) + board and follow-up counts |
 | `get_application` | `GET /applications/{id}` + its most recent `GET /applications/{id}/events` |
+| `list_interviews` | `GET /interviews` (same filters incl. `when`, `days`, `timezone`; `limit` ≤ 50) |
+| `list_contacts` | `GET /contacts` (same filters; `limit` ≤ 50) |
 | `list_schedules` | `GET /schedules` (`paused`, `kind`; `limit` ≤ 50) |
 | `get_schedule` | `GET /schedules/{id}` (next five fires) + its most recent `GET /schedules/{id}/history` |
 
 There are no MCP tools for the routes that change state (`POST /source-configs`, `PATCH`,
-`POST /runs`, `POST /runs/{run_id}/cancel`, `POST`/`PATCH /applications...`, `POST`/`PATCH`/`DELETE /schedules...`); `POST /jobs/match`
+`POST /runs`, `POST /runs/{run_id}/cancel`, `POST`/`PATCH /applications...`, `POST`/`PUT`/`PATCH`/`DELETE /contacts...` and `/interviews...`, `POST`/`PATCH`/`DELETE /schedules...`); `POST /jobs/match`
 only reads. Reference, client
 configuration and privacy notes: [MCP Server Guide](guides/MCP_SERVER_GUIDE.md).
 

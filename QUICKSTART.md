@@ -108,6 +108,32 @@ curl -s "http://127.0.0.1:8000/applications?follow_up=due" | jq -c '.[] | [.id, 
 An existing database needs `alembic upgrade head` once for the new tables. See
 [docs/guides/APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md).
 
+Once a few applications have moved, see how your search is going (funnel, rates with
+sample sizes and intervals, response times, sources and score bands that led to
+interviews, stale applications):
+
+```bash
+curl -s "http://127.0.0.1:8000/applications/analytics" | jq '.summary'
+curl -s "http://127.0.0.1:8000/applications/analytics?format=markdown"
+```
+
+To try it on ten weeks of demo history, seed an empty database with
+`uv run python scripts/seed_analytics_demo.py`. See
+[docs/guides/APPLICATION_ANALYTICS_GUIDE.md](docs/guides/APPLICATION_ANALYTICS_GUIDE.md).
+
+Record an interview round and who you are meeting (times are read in the IANA zone you
+give; nothing is booked or sent):
+
+```bash
+curl -s "http://127.0.0.1:8000/contacts" -H "content-type: application/json" \
+  -d '{"name": "Sam Lee", "title": "Technical Recruiter", "company": "Acme Robotics"}'
+curl -s "http://127.0.0.1:8000/applications/1/interviews" -H "content-type: application/json" \
+  -d '{"kind": "phone", "starts_at": "2026-12-09T10:00", "timezone": "America/Los_Angeles", "interviewer_contact_ids": [1]}'
+curl -s "http://127.0.0.1:8000/interviews?days=7&timezone=America/Los_Angeles" | jq -c '.[] | [.id, .local_start, .kind]'
+```
+
+See [docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md](docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md).
+
 ### Filter by pay
 
 Jobs whose posting states pay carry it annualized (`salary_min_annual`, `salary_max_annual`,

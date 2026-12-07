@@ -65,7 +65,8 @@ shows how to reopen it and query the same events over HTTP.
 | Discover from a permitted public board | [Service quickstart](QUICKSTART.md) · [Supported sources](docs/SUPPORTED_SOURCES.md) |
 | Filter saved jobs, export CSV/JSONL or subscribe to an Atom feed | [Search and export guide, with a separate seeded demo](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md#quickstart-seeded-local-database) |
 | Understand a decision or a skill gap | [Run lifecycle and architecture](ARCHITECTURE.md) · [Resume matching](docs/guides/RESUME_JOB_MATCH_GUIDE.md) |
-| Use schedules, track applications locally or connect an assistant | [HTTP API](docs/API.md) · [Read-only MCP server](docs/guides/MCP_SERVER_GUIDE.md) |
+| See which applications led to interviews, or record the next round | [Application analytics](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) · [Interview rounds and contacts](docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md) |
+| Schedule discovery or query your records from an assistant | [HTTP API](docs/API.md) · [Read-only MCP server](docs/guides/MCP_SERVER_GUIDE.md) |
 | Configure optional model summaries or operate the service | [Configuration](CONFIGURATION.md) · [Safety boundaries](SAFETY.md) · [Deployment](docs/DEPLOYMENT.md) |
 
 [More demos and use cases](docs/USE_CASE_CATALOG.md) ·
