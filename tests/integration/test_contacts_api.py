@@ -326,3 +326,11 @@ def test_linking_a_contact_another_request_just_deleted_is_404_and_records_nothi
     assert response.json() == {"detail": "contact not found"}
     assert client.get(f"/applications/{application}/contacts").json() == []
     assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]
+
+
+def test_ids_of_deleted_contacts_are_never_reused(client: TestClient) -> None:
+    contact(client, "Sam Lee")
+    deleted = contact(client, "Ana Ruiz")
+    client.delete(f"/contacts/{deleted}")
+
+    assert contact(client, "Zoe Park") == deleted + 1

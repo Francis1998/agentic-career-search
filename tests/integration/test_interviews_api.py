@@ -773,3 +773,17 @@ def test_starts_are_bounded_by_the_injected_clock(
 
     assert too_far.status_code == 422
     assert fine.status_code == 201, fine.text
+
+
+def test_ids_of_deleted_interviews_are_never_reused(client: TestClient) -> None:
+    application = track(client, ACME)
+    schedule(client, application)
+    deleted = schedule(client, application, starts_at="2026-12-11T10:00")
+    feed = client.get("/interviews/calendar.ics").text
+    deleted_uid = [line for line in unfold(feed).split("\r\n") if line.startswith("UID:")][-1]
+    client.delete(f"/interviews/{deleted['id']}")
+
+    replacement = schedule(client, application, starts_at="2026-12-12T10:00")
+
+    assert replacement["id"] == deleted["id"] + 1
+    assert deleted_uid not in unfold(client.get("/interviews/calendar.ics").text)
