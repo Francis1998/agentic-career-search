@@ -5,7 +5,10 @@ Tracks captured jobs (:class:`~autoapply_agent.db.models.Job`) through
 table. Every stage move is validated by the single state machine in
 :mod:`~autoapply_agent.services.application_stages` and every change is appended to
 ``application_events`` (stage moves, follow-up and applied-date changes, timeline notes,
-archiving), so the history of an application can be audited and is never rewritten.
+archiving, and the interviews and contacts recorded by
+:mod:`~autoapply_agent.services.interviews` and
+:mod:`~autoapply_agent.services.contacts`), so the history of an application can be
+audited and is never rewritten.
 
 The HTTP routes (``/applications``) write through this module; the read-only MCP tools
 only use its queries. Nothing here submits an application, contacts an employer or
@@ -58,6 +61,12 @@ class ApplicationEventType(StrEnum):
     NOTE_ADDED = "note_added"
     ARCHIVED = "archived"
     UNARCHIVED = "unarchived"
+    INTERVIEW_SCHEDULED = "interview_scheduled"
+    INTERVIEW_UPDATED = "interview_updated"
+    INTERVIEW_DELETED = "interview_deleted"
+    CONTACT_LINKED = "contact_linked"
+    CONTACT_UPDATED = "contact_updated"
+    CONTACT_UNLINKED = "contact_unlinked"
 
 
 class FollowUpStatus(StrEnum):
@@ -531,6 +540,42 @@ async def update_application(
         )
     if touched or event is not None:
         application.updated_at = now
+    return event
+
+
+async def begin_application_write(session: AsyncSession, application: Application) -> int:
+    """Start a write that records an event on ``application``; return its revision.
+
+    For the interview and contact trackers: call it before validating the write, then
+    record the event with :func:`record_application_event` at ``revision + 1`` so a
+    write that lost a race is rejected exactly like a stage move (see
+    :func:`_reload_for_write`).
+    """
+
+    return await _reload_for_write(session, application)
+
+
+async def record_application_event(
+    session: AsyncSession,
+    application: Application,
+    event_type: ApplicationEventType,
+    *,
+    sequence: int,
+    now: datetime,
+    changes: dict[str, Any],
+) -> ApplicationEvent:
+    """Append an interview or contact event to the timeline and touch ``updated_at``.
+
+    Raises:
+        sqlalchemy.exc.IntegrityError: When the event is flushed, if another request
+            changed the application after :func:`begin_application_write` (roll back
+            and retry).
+    """
+
+    event = await _append_event(
+        session, application, event_type, sequence=sequence, now=now, changes=changes
+    )
+    application.updated_at = now
     return event
 
 

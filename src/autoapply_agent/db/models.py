@@ -1,4 +1,4 @@
-"""Database models for runs, events, sources, jobs, applications and run schedules."""
+"""Database models: runs, events, sources, jobs, applications, interviews, contacts, schedules."""
 
 from __future__ import annotations
 
@@ -429,3 +429,167 @@ class RunScheduleEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class ContactRelationship(StrEnum):
+    """How a contact relates to one tracked application."""
+
+    RECRUITER = "recruiter"
+    HIRING_MANAGER = "hiring_manager"
+    INTERVIEWER = "interviewer"
+    REFERRER = "referrer"
+    OTHER = "other"
+
+
+class InterviewKind(StrEnum):
+    """What kind of interview round an interview is."""
+
+    RECRUITER_SCREEN = "recruiter_screen"
+    PHONE = "phone"
+    TECHNICAL = "technical"
+    TAKE_HOME = "take_home"
+    ONSITE = "onsite"
+    PANEL = "panel"
+    FINAL = "final"
+    OTHER = "other"
+
+
+class InterviewStatus(StrEnum):
+    """Where an interview stands; ``scheduled`` and ``rescheduled`` are still on the calendar."""
+
+    SCHEDULED = "scheduled"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    NO_SHOW = "no_show"
+    RESCHEDULED = "rescheduled"
+
+
+class InterviewOutcome(StrEnum):
+    """What an interview led to, as the user recorded it."""
+
+    PENDING = "pending"
+    ADVANCED = "advanced"
+    REJECTED = "rejected"
+    OFFER = "offer"
+
+
+class Contact(Base):
+    """A person in the user's contacts book (recruiter, hiring manager, interviewer ...).
+
+    Contacts are linked to tracked applications through :class:`ApplicationContact` and
+    to interviews through :class:`InterviewInterviewer`. Local bookkeeping only: nothing
+    here sends a message to a contact.
+    """
+
+    __tablename__ = "contacts"
+    __table_args__ = (Index("ix_contacts_name", "name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    company: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    profile_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class ApplicationContact(Base):
+    """A contact linked to a tracked application, with their relationship to it."""
+
+    __tablename__ = "application_contacts"
+    __table_args__ = (
+        UniqueConstraint(
+            "application_id", "contact_id", name="uq_application_contacts_application_contact"
+        ),
+        Index("ix_application_contacts_contact_id", "contact_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("applications.id"), nullable=False
+    )
+    contact_id: Mapped[int] = mapped_column(Integer, ForeignKey("contacts.id"), nullable=False)
+    relationship: Mapped[str] = mapped_column(String(24), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class Interview(Base):
+    """One interview round of a tracked application.
+
+    ``starts_at`` is the UTC instant; ``timezone`` is the IANA zone the user scheduled it
+    in (its local wall-clock time is derived from both). ``sequence`` counts recorded
+    revisions and becomes the iCalendar ``SEQUENCE``. Scheduling or updating an
+    interview never moves the application's stage.
+    """
+
+    __tablename__ = "interviews"
+    __table_args__ = (
+        Index("ix_interviews_starts_at", "starts_at"),
+        Index("ix_interviews_application_id_starts_at", "application_id", "starts_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    application_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("applications.id"), nullable=False
+    )
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    location: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    meeting_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=InterviewStatus.SCHEDULED.value
+    )
+    outcome: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=InterviewOutcome.PENDING.value
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+
+class InterviewInterviewer(Base):
+    """A contact who interviews on one interview (in the order the user listed them)."""
+
+    __tablename__ = "interview_interviewers"
+    __table_args__ = (
+        UniqueConstraint(
+            "interview_id", "contact_id", name="uq_interview_interviewers_interview_contact"
+        ),
+        Index("ix_interview_interviewers_contact_id", "contact_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    interview_id: Mapped[int] = mapped_column(Integer, ForeignKey("interviews.id"), nullable=False)
+    contact_id: Mapped[int] = mapped_column(Integer, ForeignKey("contacts.id"), nullable=False)
