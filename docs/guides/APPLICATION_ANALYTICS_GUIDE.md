@@ -92,7 +92,7 @@ those whose furthest stage is `applied` or later.
 | Share of tracked | `funnel[].share_of_tracked` | `reached / tracked` | tracked |
 | Conversion | `conversions[].conversion` | `advanced / entered`: of those that reached `from_stage`, how many reached `to_stage` | `entered` |
 | Still open / closed | `conversions[].still_open`, `.closed` | Of those that stopped at `from_stage`: not rejected (may still advance) / rejected | - |
-| Response rate | `summary.response_rate` | Applied applications that moved on from `applied` (to `interview`, `offer`, `accepted` or `rejected`), or were tracked past it | applied |
+| Response rate | `summary.response_rate` | Applied applications with a move out of an `applied` visit into `interview`, `offer`, `accepted` or `rejected`, or tracked past `applied` | applied |
 | Interview rate | `summary.interview_rate` | Applied applications that reached `interview` or later | applied |
 | Offer rate | `summary.offer_rate` | Applied applications that reached `offer` or later | applied |
 | Positive / negative responses | `response.positive`, `.negative` | Reached `interview` or later / rejected without an interview | - |
@@ -224,9 +224,10 @@ It is spreadsheet-safe like the other exports: every cell is quoted and captured
 is prefixed with `'` (OWASP CSV injection), so a hostile company name stays text.
 
 `format=markdown` returns `text/markdown`: the funnel with conversions, the rates and
-response times, time in stage, outcomes, one table per breakdown (rates shown as
-`50.0% of 4*`, `*` marking fewer than 5 applied applications), the weekly cohorts, the stale
-list and the caveats. Captured text is escaped, so a company called
+response times, time in stage, outcomes, one table per breakdown (rates shown with their
+Wilson interval as `50.0% (9.4-90.5%) of 2*`, `*` marking fewer than 5 applied
+applications), the weekly cohorts, the stale list (or how many were left out with
+`stale_limit=0`) and the caveats. Captured text is escaped, so a company called
 `[click](https://evil.example)` cannot add a link or a table column. From the demo:
 
 ```text
@@ -404,8 +405,9 @@ application archived after `as_of` is hidden unless `include_archived=true`.
   "responded" and "rejected" include withdrawals you recorded as `rejected`.
 - **Backward moves and reopened applications.** The API never records them, but a history
   edited outside the API may contain them; the report stays well-defined: the furthest
-  stage counts for the funnel, the first move out of the first `applied` visit is the
-  response, every visit is timed and the current stage decides the outcome.
+  stage counts for the funnel, the first move out of an `applied` visit into `interview`,
+  `offer`, `accepted` or `rejected` is the response (a rejection after moving back to
+  `saved` is not), every visit is timed and the current stage decides the outcome.
 - **Unusual data.** An `applied_at` later than the recorded response has no response time
   (it is left out of the timing, not counted as zero). An application without stage
   events counts with its current stage from the moment it was tracked.
