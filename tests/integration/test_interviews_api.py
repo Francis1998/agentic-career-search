@@ -11,10 +11,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, delete
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from autoapply_agent.api.deps import get_clock
 from autoapply_agent.core.time import utc_now
+from autoapply_agent.db.models import Application, Interview, InterviewInterviewer
+from autoapply_agent.services import interviews as interview_service
 from autoapply_agent.services.interview_export import INTERVIEW_CSV_COLUMNS
 from tests.integration import test_applications_api as tracker_tests
 from tests.integration.test_applications_api import CONCURRENT_UPDATE, RivalWrite, rival_event
@@ -448,6 +452,84 @@ def test_scheduling_that_loses_a_race_is_409_and_records_nothing(
         "note_added",
     ]
     schedule(client, application)
+
+
+BeforeWrite = Callable[[Any, RivalWrite], None]
+
+
+@pytest.fixture()
+def before_write(
+    sqlite_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[BeforeWrite]:
+    """Commit a rival write after the route loaded its rows, before the service writes.
+
+    ``before_write(module, write)`` wraps the ``begin_application_write`` that ``module``
+    (a tracker service) calls: ``write`` runs and commits in a session of its own first,
+    as another request that finished in between would.
+    """
+
+    engine = create_engine(sqlite_database_url.replace("+aiosqlite", ""))
+
+    def arm(module: Any, write: RivalWrite) -> None:
+        original = module.begin_application_write
+
+        async def rival_first(session: AsyncSession, application: Application) -> int:
+            monkeypatch.setattr(module, "begin_application_write", original)
+            with Session(engine) as other, other.begin():
+                write(other)
+            revision: int = await original(session, application)
+            return revision
+
+        monkeypatch.setattr(module, "begin_application_write", rival_first)
+
+    yield arm
+    engine.dispose()
+
+
+def delete_interview_row(application_id: int, interview_id: int, sequence: int) -> RivalWrite:
+    """Another request's ``DELETE /interviews/{id}`` (rows and its timeline event)."""
+
+    def write(other: Session) -> None:
+        other.execute(
+            delete(InterviewInterviewer).where(InterviewInterviewer.interview_id == interview_id)
+        )
+        other.execute(delete(Interview).where(Interview.id == interview_id))
+        changes = {"interview_id": interview_id}
+        other.add(rival_event(application_id, sequence, "interview_deleted", changes=changes))
+
+    return write
+
+
+def test_deleting_an_interview_another_request_just_deleted_is_404_and_recorded_once(
+    client: TestClient, before_write: BeforeWrite
+) -> None:
+    application = track(client, ACME)
+    interview = schedule(client, application)
+
+    before_write(interview_service, delete_interview_row(application, interview["id"], 3))
+    response = client.delete(f"/interviews/{interview['id']}")
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "interview not found"}
+    assert [event["event_type"] for event in timeline(client, application)] == [
+        "tracked",
+        "interview_scheduled",
+        "interview_deleted",
+    ]
+
+
+def test_updating_an_interview_another_request_just_deleted_is_404(
+    client: TestClient, before_write: BeforeWrite
+) -> None:
+    application = track(client, ACME)
+    interview = schedule(client, application)
+
+    before_write(interview_service, delete_interview_row(application, interview["id"], 3))
+    response = client.patch(f"/interviews/{interview['id']}", json={"status": "completed"})
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "interview not found"}
+    assert timeline(client, application)[-1]["event_type"] == "interview_deleted"
 
 
 def test_an_update_that_loses_a_race_is_409_and_changes_nothing(

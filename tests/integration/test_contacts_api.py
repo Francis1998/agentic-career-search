@@ -7,13 +7,25 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
+from sqlalchemy.orm import Session
 
+from autoapply_agent.db.models import ApplicationContact
+from autoapply_agent.services import contacts as contact_service
 from tests.integration import test_applications_api as tracker_tests
+from tests.integration import test_interviews_api as interview_tests
 from tests.integration.test_applications_api import CONCURRENT_UPDATE, RivalWrite, rival_event
-from tests.integration.test_interviews_api import contact, schedule, timeline, track
+from tests.integration.test_interviews_api import (
+    BeforeWrite,
+    contact,
+    schedule,
+    timeline,
+    track,
+)
 from tests.integration.test_jobs_match_api import MATCH_JOBS, client_for
 
 rival = tracker_tests.rival  # the tracker tests' deterministic lost-race fixture
+before_write = interview_tests.before_write  # a rival write between the route's reads
 ACME, HOOLI = 1, 2
 
 
@@ -267,3 +279,31 @@ def test_a_link_that_loses_a_race_is_409_and_records_nothing(
     assert response.status_code == 409, response.text
     assert response.json() == CONCURRENT_UPDATE
     assert client.get(f"/applications/{application}/contacts").json() == []
+
+
+def test_unlinking_a_contact_another_request_just_unlinked_is_404_and_recorded_once(
+    client: TestClient, before_write: BeforeWrite
+) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+    client.put(f"/applications/{application}/contacts/{sam}", json={"relationship": "recruiter"})
+
+    def unlink(other: Session) -> None:
+        other.execute(
+            delete(ApplicationContact).where(
+                ApplicationContact.application_id == application,
+                ApplicationContact.contact_id == sam,
+            )
+        )
+        other.add(rival_event(application, 3, "contact_unlinked", changes={"contact_id": sam}))
+
+    before_write(contact_service, unlink)
+    response = client.delete(f"/applications/{application}/contacts/{sam}")
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "contact is not linked to this application"}
+    assert [event["event_type"] for event in timeline(client, application)] == [
+        "tracked",
+        "contact_linked",
+        "contact_unlinked",
+    ]
