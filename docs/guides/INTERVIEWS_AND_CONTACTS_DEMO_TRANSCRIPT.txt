@@ -1,0 +1,75 @@
+$ export DATABASE_URL=sqlite+aiosqlite:///./interviews-demo.db
+$ python scripts/seed_demo_jobs.py
+seeded 8 jobs (run 88770043-f519-4286-a7a7-1bbe5ce0b22e) into sqlite+aiosqlite:///./interviews-demo.db
+$ ENABLE_WORKER=false uvicorn autoapply_agent.main:app --port 8792 --log-level warning & API_PID=$!
+$ until curl -sf localhost:8792/health/ready > /dev/null; do sleep 0.2; done
+$ export CT='content-type: application/json'
+$ for job in 1 7; do curl -s localhost:8792/applications -H "$CT" -d "{\"job_id\": $job, \"stage\": \"applied\"}" | jq -r '"#\(.id) \(.stage)  \(.job.title) | \(.job.company)"'; done
+#1 applied  Senior Python Engineer | Acme Robotics
+#2 applied  Data Engineer | Hooli
+$ curl -s localhost:8792/contacts -H "$CT" -d '{"name": "Sam Lee", "title": "Technical Recruiter", "company": "Acme Robotics", "email": "Sam.Lee@ACME.example", "tags": ["Recruiting", "warm intro"]}' | jq -c '{id, name, email, tags}'
+{"id":1,"name":"Sam Lee","email":"Sam.Lee@acme.example","tags":["recruiting","warm-intro"]}
+$ curl -s localhost:8792/contacts -H "$CT" -d '{"name": "Priya Nair", "title": "Engineering Manager", "company": "Acme Robotics"}' | jq -c '{id, name, title}'
+{"id":2,"name":"Priya Nair","title":"Engineering Manager"}
+$ curl -s localhost:8792/contacts -H "$CT" -d '{"name": "Jonas Weber", "company": "Hooli", "profile_url": "javascript:alert(1)"}' | jq -c '.detail[0] | {type, loc, msg}'
+{"type":"url_invalid","loc":["body","profile_url"],"msg":"must be an absolute http or https URL"}
+$ curl -s localhost:8792/contacts -H "$CT" -d '{"name": "Jonas Weber", "title": "Head of Data", "company": "Hooli"}' | jq -c '{id, name, title}'
+{"id":3,"name":"Jonas Weber","title":"Head of Data"}
+$ curl -s -X PUT localhost:8792/applications/1/contacts/1 -H "$CT" -d '{"relationship": "recruiter"}' | jq -c '{application_id, relationship, contact: .contact.name}'
+{"application_id":1,"relationship":"recruiter","contact":"Sam Lee"}
+$ curl -s -X PUT localhost:8792/applications/1/contacts/2 -H "$CT" -d '{"relationship": "hiring_manager"}' | jq -c '{application_id, relationship, contact: .contact.name}'
+{"application_id":1,"relationship":"hiring_manager","contact":"Priya Nair"}
+$ curl -s -X PUT localhost:8792/applications/2/contacts/3 -H "$CT" -d '{"relationship": "hiring_manager"}' | jq -c '{application_id, relationship, contact: .contact.name}'
+{"application_id":2,"relationship":"hiring_manager","contact":"Jonas Weber"}
+$ curl -s localhost:8792/applications/1/interviews -H "$CT" -d '{"kind": "technical", "title": "System design", "starts_at": "2026-12-09T10:00", "timezone": "America/Los_Angeles", "meeting_url": "https://meet.example.com/acme-sd", "interviewer_contact_ids": [2]}' | jq -c '{id, round, starts_at, local_start, stage_suggestion}'
+{"id":1,"round":1,"starts_at":"2026-12-09T18:00:00Z","local_start":"2026-12-09T10:00-08:00","stage_suggestion":{"current_stage":"applied","suggested_stage":"interview","path":["interview"]}}
+$ curl -s localhost:8792/applications/2/interviews -H "$CT" -d '{"kind": "phone", "starts_at": "2026-12-10T17:00", "timezone": "Europe/Berlin", "duration_minutes": 30, "interviewer_contact_ids": [3]}' | jq -c '{id, kind, starts_at, local_start}'
+{"id":2,"kind":"phone","starts_at":"2026-12-10T16:00:00Z","local_start":"2026-12-10T17:00+01:00"}
+$ curl -s localhost:8792/applications/1/interviews -H "$CT" -d '{"kind": "onsite", "starts_at": "2027-03-14T02:30", "timezone": "America/Los_Angeles"}' | jq -r '.detail[0] | "\(.type): \(.msg)"'
+local_time_nonexistent: 2027-03-14T02:30 does not exist in America/Los_Angeles (clocks spring forward); pick another time or give a UTC offset
+$ curl -s localhost:8792/applications/1/interviews -H "$CT" -d '{"kind": "onsite", "starts_at": "2026-12-15T09:30", "timezone": "America/Los_Angeles", "duration_minutes": 240, "location": "Acme HQ, 500 Market St; Floor 12", "interviewer_contact_ids": [2, 1]}' | jq -c '{id, round, local_start, local_end}'
+{"id":3,"round":2,"local_start":"2026-12-15T09:30-08:00","local_end":"2026-12-15T13:30-08:00"}
+$ curl -s 'localhost:8792/interviews?days=14&timezone=America/Los_Angeles' | jq -r '.[] | "#\(.id) \(.local_start)  \(.kind) round \(.round) · \(.application.company) · with \([.interviewers[].name] | join(", "))"'
+#1 2026-12-09T10:00-08:00  technical round 1 · Acme Robotics · with Priya Nair
+#2 2026-12-10T17:00+01:00  phone round 1 · Hooli · with Jonas Weber
+#3 2026-12-15T09:30-08:00  onsite round 2 · Acme Robotics · with Priya Nair, Sam Lee
+$ curl -s -X PATCH localhost:8792/interviews/1 -H "$CT" -d '{"status": "completed", "outcome": "advanced"}' | jq -c '{status, outcome, sequence, stage_suggestion}'
+{"status":"completed","outcome":"advanced","sequence":1,"stage_suggestion":{"current_stage":"applied","suggested_stage":"interview","path":["interview"]}}
+$ curl -s -X PATCH localhost:8792/applications/1 -H "$CT" -d '{"stage": "interview"}' | jq -c '{stage, allowed_stages}'
+{"stage":"interview","allowed_stages":["offer","rejected"]}
+$ curl -s -X PATCH localhost:8792/interviews/2 -H "$CT" -d '{"status": "cancelled"}' | jq -c '{id, status, sequence}'
+{"id":2,"status":"cancelled","sequence":1}
+$ curl -s localhost:8792/applications/1/events | jq -r '.[] | "\(.sequence) \(.event_type) \(.to_stage // (.changes | del(.interview_id, .contact_id) | tojson))"'
+1 tracked applied
+2 contact_linked {"name":"Sam Lee","relationship":"recruiter"}
+3 contact_linked {"name":"Priya Nair","relationship":"hiring_manager"}
+4 interview_scheduled {"round":1,"kind":"technical","starts_at":"2026-12-09T18:00:00Z","timezone":"America/Los_Angeles","status":"scheduled","interviewer_contact_ids":[2]}
+5 interview_scheduled {"round":2,"kind":"onsite","starts_at":"2026-12-15T17:30:00Z","timezone":"America/Los_Angeles","status":"scheduled","interviewer_contact_ids":[2,1]}
+6 interview_updated {"status":{"from":"scheduled","to":"completed"},"outcome":{"from":"pending","to":"advanced"}}
+7 stage_changed interview
+$ curl -s localhost:8792/interviews/calendar.ics | perl -0pe 's/\r\n //g; s/\r//g' | grep -E '^(DTSTART|SUMMARY|STATUS|SEQUENCE)'
+DTSTART:20261209T180000Z
+SUMMARY:Technical interview (round 1): System design - Senior Python Engineer at Acme Robotics
+STATUS:CONFIRMED
+SEQUENCE:1
+DTSTART:20261210T160000Z
+SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
+STATUS:CANCELLED
+SEQUENCE:1
+DTSTART:20261215T173000Z
+SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
+STATUS:CONFIRMED
+SEQUENCE:0
+$ curl -s 'localhost:8792/interviews/export?format=csv' | python3 -c 'import csv, sys; [print(*(r[i] for i in (0, 4, 7, 9, 10, 14, 18)), sep=" | ") for r in csv.reader(sys.stdin)]'
+interview_id | company | kind | status | outcome | local_start | interviewers
+1 | Acme Robotics | technical | completed | advanced | 2026-12-09T10:00-08:00 | Priya Nair (Engineering Manager)
+2 | Hooli | phone | cancelled | pending | 2026-12-10T17:00+01:00 | Jonas Weber (Head of Data)
+3 | Acme Robotics | onsite | scheduled | pending | 2026-12-15T09:30-08:00 | Priya Nair (Engineering Manager); Sam Lee (Technical Recruiter)
+$ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
+{"detail":"contact 2 is still linked to 1 application and listed as an interviewer on 2 interviews; unlink it from those applications and remove it from those interviews' interviewer_contact_ids first"}  HTTP 409
+$ echo '{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_interviews", "arguments": {"when": "all"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}' | career-search-mcp --database-url "$DATABASE_URL" | jq -r '.result.content[0].text'
+3 interviews (any time); showing 1-3:
+#1 2026-12-09T10:00-08:00 America/Los_Angeles · technical round 1 (System design) · completed, advanced · Senior Python Engineer — Acme Robotics (application #1, interview) · with Priya Nair
+#2 2026-12-10T17:00+01:00 Europe/Berlin · phone round 1 · cancelled · Data Engineer — Hooli (application #2, applied) · with Jonas Weber
+#3 2026-12-15T09:30-08:00 America/Los_Angeles · onsite round 2 · scheduled · Senior Python Engineer — Acme Robotics (application #1, interview) · with Priya Nair, Sam Lee
+$ kill $API_PID

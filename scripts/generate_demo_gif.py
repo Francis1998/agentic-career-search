@@ -310,6 +310,33 @@ def _transcript_decks() -> Sequence[TranscriptDeck]:
                 "As of",
             ),
         ),
+        TranscriptDeck(
+            output_filename="interviews-contacts.gif",
+            transcript=Path("docs/guides/INTERVIEWS_AND_CONTACTS_DEMO_TRANSCRIPT.txt"),
+            title="agentic-career-search: interview rounds, contacts and the interview calendar",
+            highlights=(
+                ('{"type"', (255, 123, 114)),
+                ("local_time_nonexistent", (255, 123, 114)),
+                ('{"detail"', (255, 123, 114)),
+                ("STATUS:CANCELLED", (255, 166, 87)),
+                ("SUMMARY", (126, 231, 135)),
+                ('{"status":"completed"', (126, 231, 135)),
+                ('{"stage":"interview"', (126, 231, 135)),
+                ("#", (121, 192, 255)),
+            ),
+            pause_before=(
+                '{"type"',
+                '{"id":1,"round":1',
+                "local_time_nonexistent",
+                "#1 2026-12-09",
+                '{"status":"completed"',
+                "1 tracked",
+                "DTSTART",
+                "interview_id | ",
+                '{"detail"',
+                "3 interviews",
+            ),
+        ),
     )
 
 
