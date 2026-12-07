@@ -577,7 +577,11 @@ async def _reload_interview(session: AsyncSession, interview: Interview) -> None
 async def _set_interviewers(
     session: AsyncSession, interview: Interview, contacts: Sequence[Contact]
 ) -> None:
-    """Replace the interview's interviewer rows with ``contacts`` (in order)."""
+    """Replace the interview's interviewer rows with ``contacts`` (in order).
+
+    Raises:
+        InterviewerNotFoundError: If a contact was deleted before the rows were written.
+    """
 
     await session.execute(
         delete(InterviewInterviewer).where(InterviewInterviewer.interview_id == interview.id)
@@ -585,6 +589,15 @@ async def _set_interviewers(
     for contact in contacts:
         session.add(InterviewInterviewer(interview_id=interview.id, contact_id=contact.id))
     await session.flush()
+    if not contacts:
+        return
+    # Checked after the INSERTs, inside the write: a contact deleted before them is seen
+    # here, and a delete after them counts these rows (see contacts.delete_contact).
+    ids = [contact.id for contact in contacts]
+    present = set(await session.scalars(select(Contact.id).where(Contact.id.in_(ids))))
+    for contact_id in ids:
+        if contact_id not in present:
+            raise InterviewerNotFoundError(contact_id)
 
 
 def _recorded_value(value: Any) -> Any:

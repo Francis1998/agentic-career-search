@@ -303,13 +303,27 @@ def update_contact(contact: Contact, values: dict[str, Any], *, now: datetime) -
     return changed
 
 
+async def contact_exists(session: AsyncSession, contact_id: int) -> bool:
+    """Whether the contact exists (inside a write: as of that write's transaction)."""
+
+    return await session.scalar(select(Contact.id).where(Contact.id == contact_id)) is not None
+
+
 async def delete_contact(session: AsyncSession, contact: Contact) -> None:
-    """Delete a contact that is no longer linked anywhere.
+    """Delete a contact that is no longer linked anywhere (the caller commits).
+
+    The row is deleted first and its uses are counted afterwards, inside the same write
+    transaction: a link or interviewer row committed before the ``DELETE`` is counted, and
+    one attempted after it re-checks the contact once the ``DELETE`` is decided (see
+    :func:`link_contact`), so a contact in use is never deleted.
 
     Raises:
-        ContactInUseError: If it is linked to an application or is an interviewer.
+        ContactInUseError: If it is linked to an application or is an interviewer; roll
+            back (the ``DELETE`` is part of the failed write).
     """
 
+    # A Core DELETE: a contact another request deleted meanwhile is simply gone.
+    await session.execute(delete(Contact).where(Contact.id == contact.id))
     applications = await session.scalar(
         select(func.count())
         .select_from(ApplicationContact)
@@ -324,8 +338,6 @@ async def delete_contact(session: AsyncSession, contact: Contact) -> None:
         raise ContactInUseError(
             contact.id, applications=int(applications or 0), interviews=int(interviews or 0)
         )
-    # A Core DELETE: a contact another request deleted meanwhile is simply gone.
-    await session.execute(delete(Contact).where(Contact.id == contact.id))
     session.expunge(contact)
 
 
@@ -359,8 +371,6 @@ async def link_contact(
     """
 
     revision = await begin_application_write(session, application)
-    if await session.scalar(select(Contact.id).where(Contact.id == contact.id)) is None:
-        raise ContactNotFoundError(contact.id)
     link = await get_link(session, application.id, contact.id)
     created = link is None
     if link is None:
@@ -374,6 +384,10 @@ async def link_contact(
         )
         session.add(link)
         await session.flush()
+        # Checked after the INSERT, inside the write: a contact deleted before it is seen
+        # here, and a delete after it counts this link (see delete_contact).
+        if not await contact_exists(session, contact.id):
+            raise ContactNotFoundError(contact.id)
         changes: dict[str, Any] = {
             "contact_id": contact.id,
             "name": contact.name,
