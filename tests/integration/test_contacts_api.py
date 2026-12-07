@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from autoapply_agent.db.models import ApplicationContact
+from autoapply_agent.db.models import ApplicationContact, Contact
 from autoapply_agent.services import contacts as contact_service
 from tests.integration import test_applications_api as tracker_tests
 from tests.integration import test_interviews_api as interview_tests
@@ -307,3 +307,22 @@ def test_unlinking_a_contact_another_request_just_unlinked_is_404_and_recorded_o
         "contact_linked",
         "contact_unlinked",
     ]
+
+
+def test_linking_a_contact_another_request_just_deleted_is_404_and_records_nothing(
+    client: TestClient, before_write: BeforeWrite
+) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+
+    before_write(
+        contact_service, lambda other: other.execute(delete(Contact).where(Contact.id == sam))
+    )
+    response = client.put(
+        f"/applications/{application}/contacts/{sam}", json={"relationship": "recruiter"}
+    )
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "contact not found"}
+    assert client.get(f"/applications/{application}/contacts").json() == []
+    assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]
