@@ -40,7 +40,7 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Application, ApplicationEvent, Job, SourceConfig
@@ -919,14 +919,39 @@ def build_report(
 # ---------------------------------------------------------------------------
 
 
+def replayed_prefix(events: Sequence[_Event], as_of: datetime) -> list[_Event]:
+    """The events in sequence order up to the first one recorded after ``as_of``.
+
+    The sequence is the order events were recorded. A write that read its clock before
+    a concurrent write committed can carry an earlier timestamp than the event before
+    it, so filtering by timestamp alone could replay a move without the one recorded
+    before it (an interview without its move to applied); a prefix never does.
+
+    Args:
+        events: An application's events in sequence order.
+        as_of: Reference instant.
+
+    Returns:
+        The replayed events.
+    """
+
+    prefix: list[_Event] = []
+    for event in events:
+        if as_utc(event[2]) > as_of:
+            break
+        prefix.append(event)
+    return prefix
+
+
 async def load_histories(
     session: AsyncSession, filters: ApplicationFilters, *, as_of: datetime
 ) -> list[TrackedHistory]:
     """Load the applications in scope and their stage paths with one query.
 
-    The applications, their jobs and sources and their events up to ``as_of`` are read by
-    a single statement (events outer-joined), so they come from one snapshot: a
-    concurrent archive or edit cannot drop the events of an application in scope.
+    The applications, their jobs and sources and their events are read by a single
+    statement (events outer-joined), so they come from one snapshot: a concurrent
+    archive or edit cannot drop the events of an application in scope. Each history is
+    then replayed up to ``as_of`` with :func:`replayed_prefix`.
 
     Args:
         session: Active async DB session.
@@ -960,13 +985,7 @@ async def load_histories(
         .select_from(Application)
         .join(Job, Job.id == Application.job_id)
         .outerjoin(SourceConfig, SourceConfig.id == Job.source_config_id)
-        .outerjoin(
-            ApplicationEvent,
-            and_(
-                ApplicationEvent.application_id == Application.id,
-                ApplicationEvent.created_at <= moment,
-            ),
-        )
+        .outerjoin(ApplicationEvent, ApplicationEvent.application_id == Application.id)
         .where(*conditions)
         .order_by(Application.id.asc(), ApplicationEvent.sequence.asc())
     )
@@ -977,10 +996,11 @@ async def load_histories(
         if row[11] is not None:
             own.append((row[11], row[12], row[13], row[14]))
     histories: list[TrackedHistory] = []
-    for head, own in grouped.values():
+    for head, recorded in grouped.values():
         (application_id, job_id, stage, applied_at, created_at, title, company) = head[:7]
         location, score, salary_currency, source_type = head[7:]
         created = as_utc(created_at)
+        own = replayed_prefix(recorded, moment)
         if own:
             # The applied date as the timeline recorded it up to as_of (a later PATCH
             # that backdates it does not rewrite a past report).
