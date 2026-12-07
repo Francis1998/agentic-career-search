@@ -72,6 +72,12 @@
   one state machine (illegal moves are `409`), the timeline is append-only, MCP access is
   read-only, notes are never logged or written to the follow-up calendar feed, and exports
   reuse the CSV-injection hardening.
+- Application analytics (`GET /applications/analytics`, MCP `application_analytics`) only
+  read the tracker's history. Every rate carries its sample size, a Wilson 95 % interval and
+  a small-sample flag (n < 5), and the report's caveats say that breakdowns describe the
+  user's own history rather than causes; nothing is ranked, decided or sent on the strength
+  of them. Notes are never included, and the CSV and Markdown renderings neutralize formulas
+  and markup in captured text.
 - Interview-prep briefs are assistive coaching content, not recruiter outreach or scheduling automation.
 - Equity vesting/cliff math is assistive triage only — never auto-accepts offers or writes broker orders.
 - Interview-round progress tracking is local pipeline state only; it never advances candidates or contacts employers.

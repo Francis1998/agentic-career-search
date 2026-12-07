@@ -174,6 +174,9 @@ a double submit (two requests tracking the same job at once) gets the same answe
 | `stage` | all | Repeat for several: `?stage=applied&stage=interview` |
 | `company` | — | Case-insensitive substring of the job's company (≤ 256) |
 | `q` | — | Space-separated terms (≤ 200 characters); each must match the job title, company or location, or the notes or next action |
+| `source` | — | Adapter type of the job's source config, e.g. `greenhouse` |
+| `source_config_id` | — | Only jobs captured by this source config |
+| `applied_after`, `applied_before` | — | `applied_at` in `[applied_after, applied_before)`; ISO-8601 dates or date-times (naive = UTC); applications without `applied_at` are left out; `422` unless `applied_before` is later |
 | `follow_up` | — | `overdue`; `due` (before now + `due_within_days`, overdue included); `scheduled` (any follow-up); `none` |
 | `due_within_days` | 7 | 0–366, horizon of `follow_up=due` |
 | `include_archived` | false | Include archived applications |
@@ -262,11 +265,13 @@ archives an application):
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_applications` | The `GET /applications` filters: `stage` (array), `company`, `q`, `follow_up`, `due_within_days`, `include_archived`, `job_id`, `sort`; `limit` (default 10, max 50), `offset` | `total`, paging (`next_offset`), `stage_counts` (the board counts), `follow_ups` counts and the applications (notes cut to a 280-character preview, `notes_truncated`) |
+| `list_applications` | The `GET /applications` filters: `stage` (array), `company`, `q`, `source`, `source_config_id`, `applied_after`, `applied_before`, `follow_up`, `due_within_days`, `include_archived`, `job_id`, `sort`; `limit` (default 10, max 50), `offset` | `total`, paging (`next_offset`), `stage_counts` (the board counts), `follow_ups` counts and the applications (notes cut to a 280-character preview, `notes_truncated`) |
 | `get_application` | `application_id`; `event_limit` (1–200, default 20) | The application with its full notes, `event_count`, `events_truncated` and its most recent timeline events |
+| `application_analytics` | The scope filters plus `as_of`, `timezone`, `stale_after_days`, `weeks`, `top`, `stale_limit` | The [analytics report](APPLICATION_ANALYTICS_GUIDE.md): funnel, rates with n and Wilson intervals, response times, breakdowns, cohorts, stale applications |
 
 Example prompts: "Which of my applications have overdue follow-ups?", "Show my pipeline
-board", "What happened with application 3?". To move a card, use the HTTP API yourself.
+board", "What happened with application 3?", "Which sources got me interviews?". To move a
+card, use the HTTP API yourself.
 
 ## Worked example with real output
 
@@ -380,6 +385,9 @@ to.
 
 ## Limitations and roadmap
 
+- Funnel, conversion, response-time, breakdown and cohort analytics over this history now
+  live in `GET /applications/analytics`: see the
+  [application analytics guide](APPLICATION_ANALYTICS_GUIDE.md).
 - Single user, no authentication of its own (like the rest of the API).
 - Tracks captured jobs only; manual cards for jobs found elsewhere are a possible follow-up.
 - No reminders are pushed (email or notifications); use the calendar feed or
