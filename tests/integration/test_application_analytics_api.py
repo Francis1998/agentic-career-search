@@ -132,6 +132,13 @@ def test_scope_filters_are_shared_with_list_board_export_and_calendar(client: Te
     [
         ("/applications/analytics", {"timezone": "Mars/Base"}, "timezone"),
         ("/applications/analytics", {"as_of": "9999-12-31T23:59:59-01:00"}, "as_of"),
+        # The cohort window and the local time of as_of must stay inside datetime's range.
+        ("/applications/analytics", {"as_of": "0001-01-03T00:00:00Z"}, "as_of"),
+        (
+            "/applications/analytics",
+            {"as_of": "9999-12-31T23:00:00Z", "timezone": "Pacific/Kiritimati"},
+            "as_of",
+        ),
         ("/applications/analytics", {"weeks": 0}, "weeks"),
         ("/applications/analytics", {"stale_after_days": 400}, "stale_after_days"),
         ("/applications/analytics", {"format": "xml"}, "format"),

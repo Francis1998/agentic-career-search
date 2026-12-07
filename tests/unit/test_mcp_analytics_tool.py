@@ -97,6 +97,10 @@ async def test_filters_as_of_and_stale_listing(server: CareerSearchMcpServer) ->
             {"as_of": "next tuesday"},
             "as_of must be an ISO-8601 date or date-time such as 2026-11-01T00:00:00Z.",
         ),
+        (
+            {"as_of": "0001-01-03T00:00:00Z"},
+            "as_of must be between 1900-01-01T00:00:00Z and 9999-01-01T00:00:00Z.",
+        ),
         ({"weeks": 0}, None),
         ({"source": "nope"}, None),
     ],
