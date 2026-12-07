@@ -31,7 +31,9 @@ def upgrade() -> None:
     """Create ``contacts``, ``application_contacts``, ``interviews`` and ``interview_interviewers``.
 
     Idempotent: databases created by the app's ``create_all`` (then stamped at the
-    initial revision) may already have these tables.
+    initial revision) may already have these tables. ``contacts`` and ``interviews`` use
+    SQLite ``AUTOINCREMENT`` so a deleted row's id (a calendar UID, a timeline reference)
+    is never handed to a new row.
     """
 
     op.create_table(
@@ -48,6 +50,7 @@ def upgrade() -> None:
         *_timestamps(),
         sa.PrimaryKeyConstraint("id"),
         if_not_exists=True,
+        sqlite_autoincrement=True,
     )
     op.create_index("ix_contacts_name", "contacts", ["name"], unique=False, if_not_exists=True)
     op.create_table(
@@ -93,6 +96,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["application_id"], ["applications.id"]),
         sa.PrimaryKeyConstraint("id"),
         if_not_exists=True,
+        sqlite_autoincrement=True,
     )
     op.create_index(
         "ix_interviews_starts_at", "interviews", ["starts_at"], unique=False, if_not_exists=True

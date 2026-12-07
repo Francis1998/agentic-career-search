@@ -482,7 +482,9 @@ class Contact(Base):
     """
 
     __tablename__ = "contacts"
-    __table_args__ = (Index("ix_contacts_name", "name"),)
+    # AUTOINCREMENT: SQLite would otherwise reuse a deleted contact's id, and timeline
+    # events keep referring to contacts by id.
+    __table_args__ = (Index("ix_contacts_name", "name"), {"sqlite_autoincrement": True})
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -546,6 +548,8 @@ class Interview(Base):
     __table_args__ = (
         Index("ix_interviews_starts_at", "starts_at"),
         Index("ix_interviews_application_id_starts_at", "application_id", "starts_at"),
+        # AUTOINCREMENT: a reused id would reuse a deleted interview's calendar UID.
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

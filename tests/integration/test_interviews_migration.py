@@ -8,7 +8,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine as create_sync_engine
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 from alembic import command
 from autoapply_agent.db.base import Base
@@ -44,6 +44,20 @@ def _constraints(database_url: str, table: str) -> set[str]:
         }
     finally:
         engine.dispose()
+
+
+def _autoincrement_tables(database_url: str) -> set[str]:
+    """New tables whose SQLite definition uses ``AUTOINCREMENT`` (ids never reused)."""
+
+    engine = create_sync_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT name, sql FROM sqlite_master WHERE type = 'table'")
+            ).all()
+    finally:
+        engine.dispose()
+    return {str(name) for name, sql in rows if name in TABLES and "AUTOINCREMENT" in str(sql)}
 
 
 def test_the_migration_follows_run_schedules_with_a_single_head(tmp_path: Path) -> None:
@@ -90,6 +104,7 @@ def test_upgrade_creates_the_tables_matching_the_models(tmp_path: Path) -> None:
         _constraints(database_url, "interviews")
     )
     assert _diff(database_url) == []
+    assert _autoincrement_tables(database_url) == {"contacts", "interviews"}
 
 
 def test_downgrade_drops_only_the_new_tables_and_upgrade_is_repeatable(tmp_path: Path) -> None:
@@ -119,3 +134,4 @@ async def test_app_created_database_upgrades_after_stamping_the_baseline(tmp_pat
     command.upgrade(config, "head")
 
     assert _diff(f"sqlite:///{db_path}") == []
+    assert _autoincrement_tables(f"sqlite:///{db_path}") == {"contacts", "interviews"}
