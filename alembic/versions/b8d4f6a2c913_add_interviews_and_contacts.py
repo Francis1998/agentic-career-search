@@ -130,9 +130,35 @@ def upgrade() -> None:
     )
 
 
-def downgrade() -> None:
-    """Drop the interview and contact tables (their data is lost; applications stay)."""
+_EVENT_TYPES = (
+    "interview_scheduled",
+    "interview_updated",
+    "interview_deleted",
+    "contact_linked",
+    "contact_updated",
+    "contact_unlinked",
+)
+"""Timeline event types this revision introduced."""
 
+
+def downgrade() -> None:
+    """Drop the interview and contact tables (their data is lost; applications stay).
+
+    The timeline is kept: this revision's ``interview_*`` / ``contact_*`` events become
+    ``note_added`` events whose ``note`` is the original type (their ``changes`` are
+    unchanged), a form the previous code can read.
+    """
+
+    events = sa.table(
+        "application_events",
+        sa.column("event_type", sa.String(length=32)),
+        sa.column("note", sa.Text()),
+    )
+    op.execute(
+        events.update()
+        .where(events.c.event_type.in_(_EVENT_TYPES))
+        .values(note=events.c.event_type, event_type="note_added")
+    )
     op.drop_index(
         "ix_interview_interviewers_contact_id",
         table_name="interview_interviewers",

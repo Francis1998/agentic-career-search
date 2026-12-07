@@ -423,9 +423,13 @@ $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
   `(interview_id, contact_id)`, index on `contact_id`).
 - New databases: created at app startup like every other table.
 - Existing databases: `alembic upgrade head` applies `b8d4f6a2c913`;
-  `alembic downgrade f5c8a2d71b39` drops the four tables and their data (applications and
-  their other timeline events stay). The migration is idempotent, so a database created by
-  app startup and stamped at the baseline upgrades cleanly.
+  `alembic downgrade f5c8a2d71b39` drops the four tables and their data. Applications and
+  their timelines stay: this feature's `interview_*` / `contact_*` events become
+  `note_added` events whose `note` is the original type (their `changes` are kept), so the
+  previous version can still read every timeline. The migration is idempotent, so a
+  database created by app startup and stamped at the baseline upgrades cleanly.
+- `contacts` and `interviews` use SQLite `AUTOINCREMENT`: the id of a deleted interview
+  (its calendar UID) or contact (a timeline reference) is never reused.
 
 ## How it fits with the rest of the project
 
