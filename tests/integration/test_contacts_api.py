@@ -428,3 +428,15 @@ def test_the_link_event_records_the_initial_note(client: TestClient) -> None:
         "note": "Former teammate at Initech",
     }
     assert unlinked["changes"]["note"] == "Former teammate at Initech"
+
+
+def test_editing_a_contact_another_request_deletes_meanwhile_is_404(
+    client: TestClient, rival: Callable[[RivalWrite], None]
+) -> None:
+    sam = contact(client, "Sam Lee")
+
+    rival(lambda other: other.execute(delete(Contact).where(Contact.id == sam)))
+    response = client.patch(f"/contacts/{sam}", json={"title": "Recruiter"})
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "contact not found"}

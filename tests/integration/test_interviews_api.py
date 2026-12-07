@@ -890,3 +890,62 @@ def test_the_scheduling_event_records_every_initial_value(client: TestClient) ->
     client.delete(f"/interviews/{created['id']}")
     deleted = timeline(client, application)[-1]
     assert deleted["changes"]["outcome"] == "offer"
+
+
+def test_an_out_of_range_start_in_a_patch_is_422(client: TestClient) -> None:
+    interview = schedule(client, track(client, ACME))
+
+    response = client.patch(
+        f"/interviews/{interview['id']}", json={"starts_at": "2099-01-01T00:00:00Z"}
+    )
+
+    assert response.status_code == 422, response.text
+    [error] = response.json()["detail"]
+    assert (error["type"], error["loc"]) == ("starts_at_range", ["body", "starts_at"])
+
+
+def test_a_capped_calendar_keeps_the_nearest_upcoming_rounds_first(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    pin_now(BEFORE_FALL_BACK)
+    application = track(client, ACME)
+    schedule(client, application, starts_at="2026-10-01T09:00", status="completed")
+    later = schedule(client, application, starts_at="2026-11-20T09:00")
+    schedule(client, application, starts_at="2026-12-20T09:00")
+    tomorrow = schedule(client, application, starts_at="2026-10-30T09:00")
+
+    feed = unfold(client.get("/interviews/calendar.ics", params={"limit": 2}).text)
+
+    assert f"/interviews/{tomorrow['id']}" in feed
+    assert f"/interviews/{later['id']}" in feed
+    assert feed.count("BEGIN:VEVENT") == 2
+
+
+def test_calendar_last_modified_follows_interviewer_and_stage_changes(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    application = track(client, ACME, stage="applied")
+    sam = contact(client, "Sam Lee", title="Engineer")
+    pin_now(datetime(2027, 1, 4, 9, 0, tzinfo=UTC))
+    schedule(client, application, starts_at="2027-01-20T10:00", interviewer_contact_ids=[sam])
+    pin_now(datetime(2027, 1, 5, 9, 0, tzinfo=UTC))
+    client.patch(f"/contacts/{sam}", json={"title": "Staff Engineer"})
+
+    feed = unfold(client.get("/interviews/calendar.ics").text)
+
+    assert "LAST-MODIFIED:20270105T090000Z" in feed
+    assert "Interviewers: Sam Lee (Staff Engineer)" in feed.replace("\\n", "\n")
+
+
+def test_automatic_rounds_stop_at_the_limit(client: TestClient) -> None:
+    application = track(client, ACME)
+    schedule(client, application, round=50)
+
+    response = client.post(
+        f"/applications/{application}/interviews",
+        json={"kind": "phone", "starts_at": "2026-12-10T10:00:00Z"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["type"] == "round_limit"
+    assert len(client.get(f"/applications/{application}/interviews").json()) == 1
