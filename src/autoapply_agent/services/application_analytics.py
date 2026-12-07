@@ -670,24 +670,32 @@ def _cohorts(pairs: Sequence[_Pair], options: AnalyticsOptions, as_of: datetime)
 
     zone = load_zone(options.timezone)
 
-    def monday_of(moment: datetime) -> date:
-        local = moment.astimezone(zone).date()
+    def monday_of(moment: datetime) -> date | None:
+        try:
+            local = moment.astimezone(zone).date()
+        except OverflowError:
+            # Only an instant at the very start of the calendar (an applied_at such as
+            # 0001-01-01) has no local date here; as_of >= 1900, so it is before the window.
+            return None
         return local - timedelta(days=local.weekday())
 
     last = monday_of(as_of)
+    if last is None:
+        raise ValueError(AS_OF_RANGE_ERROR)
     first = last - timedelta(weeks=options.weeks - 1)
     weeks = {first + timedelta(weeks=index): _Week() for index in range(options.weeks)}
     before_window = 0
     for history, item in pairs:
-        tracked_week = weeks.get(monday_of(history.created_at))
+        created = monday_of(history.created_at)
+        tracked_week = weeks.get(created) if created is not None else None
         if tracked_week is not None:
             tracked_week.tracked += 1
         if item.applied_on is None:
             continue
         monday = monday_of(item.applied_on)
-        week = weeks.get(monday)
+        week = weeks.get(monday) if monday is not None else None
         if week is None:
-            before_window += monday < first
+            before_window += monday is None or monday < first
             continue
         week.applied += 1
         week.responded += item.responded
@@ -819,6 +827,8 @@ def build_report(
 
     Raises:
         autoapply_agent.services.cron.CronError: If ``options.timezone`` is unknown.
+        ValueError: If ``options.as_of`` has no local date in that zone (keep it within
+            :data:`MIN_AS_OF` .. :data:`MAX_AS_OF`, see :func:`as_of_in_range`).
     """
 
     as_of = as_utc(options.as_of)
