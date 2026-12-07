@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
@@ -14,7 +15,14 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from autoapply_agent.db.base import Base
-from autoapply_agent.db.models import Application, ApplicationEvent, Job, Run
+from autoapply_agent.db.models import (
+    Application,
+    ApplicationEvent,
+    Contact,
+    Interview,
+    Job,
+    Run,
+)
 from autoapply_agent.db.session import create_engine
 from tests.integration.test_applications_migration import _schema
 from tests.integration.test_jobs_schema_indexes import _alembic_config
@@ -208,3 +216,66 @@ def test_downgrade_keeps_interview_and_contact_events_readable_by_older_code(
     ]
     assert json.loads(rows[2][3]) == {"interview_id": 1, "round": 1, "kind": "phone"}
     assert {row[1] for row in rows} <= PRE_INTERVIEW_EVENT_TYPES
+
+
+def test_ids_stay_unique_across_a_downgrade_and_a_new_upgrade(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+    engine = create_sync_engine(database_url)
+    with Session(engine) as session, session.begin():
+        session.add(Run(id="run-a", status="completed"))
+        session.add(
+            Job(
+                run_id="run-a",
+                title="Engineer",
+                url="https://example.com/1",
+                score=0.5,
+                plan_steps=[],
+            )
+        )
+        session.flush()
+        session.add(Application(job_id=1, stage="interview"))
+        session.flush()
+        session.add_all(Contact(name=name) for name in ("Sam Lee", "Ana Ruiz"))
+        session.add_all(
+            Interview(
+                application_id=1,
+                round=1,
+                kind="phone",
+                starts_at=datetime(2026, 12, day, 17, 0, tzinfo=UTC),
+                timezone="UTC",
+                duration_minutes=30,
+            )
+            for day in (1, 2, 3)
+        )
+        session.flush()
+        events = [("contact_linked", {"contact_id": 2})] + [
+            ("interview_scheduled", {"interview_id": interview_id}) for interview_id in (1, 2, 3)
+        ]
+        session.add_all(
+            ApplicationEvent(application_id=1, sequence=n, event_type=kind, changes=changes)
+            for n, (kind, changes) in enumerate(events, start=1)
+        )
+    engine.dispose()
+
+    command.downgrade(config, PREVIOUS_HEAD)
+    command.upgrade(config, "head")
+
+    engine = create_sync_engine(database_url)
+    try:
+        with Session(engine) as session, session.begin():
+            contact = Contact(name="Zoe Park")
+            interview = Interview(
+                application_id=1,
+                round=2,
+                kind="onsite",
+                starts_at=datetime(2026, 12, 9, 17, 0, tzinfo=UTC),
+                timezone="UTC",
+                duration_minutes=60,
+            )
+            session.add_all([contact, interview])
+            session.flush()
+            assert (contact.id, interview.id) == (3, 4)
+    finally:
+        engine.dispose()

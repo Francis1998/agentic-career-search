@@ -15,6 +15,7 @@ from autoapply_agent.db.models import (
     InterviewStatus,
     Job,
 )
+from autoapply_agent.services.application_export import render_follow_up_calendar
 from autoapply_agent.services.application_stages import ApplicationStage
 from autoapply_agent.services.interview_export import render_interview_calendar
 from autoapply_agent.services.interviews import (
@@ -247,3 +248,32 @@ def test_calendar_uids_are_stable_per_interview_url() -> None:
     assert uids(first)[0].endswith("@agentic-career-search")
     assert "STATUS:CANCELLED" in renamed and "TRANSP:TRANSPARENT" in renamed
     assert "STATUS:CONFIRMED" in first and "TRANSP:OPAQUE" in first
+
+
+def test_calendars_never_publish_posting_links_with_credentials() -> None:
+    record = _record(1, title=None)
+    record.job.url = "https://feed-user:s3cret@jobs.example.com/1"
+    application = Application(
+        id=3,
+        job_id=1,
+        stage="applied",
+        archived=False,
+        next_action_at=datetime(2026, 12, 9, 17, 0, tzinfo=UTC),
+        next_action="Check in",
+        created_at=CREATED,
+        updated_at=CREATED,
+    )
+
+    interview_feed = _render(record)
+    follow_up_feed = render_follow_up_calendar(
+        [(application, record.job)],
+        calendar_name="follow-ups",
+        generated_at=CREATED,
+        application_url=lambda item: f"http://localhost:8000/applications/{item.id}",
+        revisions={},
+    ).decode("utf-8")
+
+    for feed in (interview_feed, follow_up_feed):
+        unfolded = feed.replace("\r\n ", "")
+        assert "s3cret" not in unfolded
+        assert "Posting:" not in unfolded
