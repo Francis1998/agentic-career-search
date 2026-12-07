@@ -410,8 +410,10 @@ application archived after `as_of` is hidden unless `include_archived=true`.
   `saved` is not), every visit is timed and the current stage decides the outcome.
 - **Unusual data.** An `applied_at` later than the recorded response has no response time
   (it is left out of the timing, not counted as zero). An application without stage
-  events counts with its current stage from the moment it was tracked, and one without a
-  `tracked` event keeps its `applied_at` until an event changes it.
+  events counts with its current stage from the moment it was tracked. One without a
+  `tracked` event (imported outside the tracker) starts in the stage its first recorded
+  move left, from the moment it was tracked, and keeps its `applied_at` until an event
+  changes it.
 - **Sub-second precision.** Event payloads keep fractional seconds; older ones truncated
   applied dates to the second, so a whole-second applied date only says the instant lies
   within that second, and a response inside that second gets no response time.
@@ -422,9 +424,13 @@ application archived after `as_of` is hidden unless `include_archived=true`.
 ## Performance
 
 The report costs one SQL statement whatever the number of applications: the applications
-in scope with their job, source and events up to `as_of` (outer-joined, served by the
+in scope with their job, source and replayed events (outer-joined, served by the
 `(application_id, sequence)` unique index), so everything comes from one snapshot even
-while the tracker is being written to; then one pass in Python. The test suite builds
+while the tracker is being written to; then one pass in Python. The statement computes
+each history's replay cut (the first event recorded after `as_of`) and returns only the
+events before it, so a report for an early `as_of` does not read the rest of the
+timeline (a history without a `tracked` event also returns its later stage and
+applied-date changes, which say where it started). The test suite builds
 5,000 applications with up to five stage events each and asserts exactly one SQL
 statement; on a laptop the report takes about 0.1 s. No index or table was added.
 

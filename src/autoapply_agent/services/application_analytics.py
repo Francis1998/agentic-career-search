@@ -38,10 +38,11 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from autoapply_agent.db.models import Application, ApplicationEvent, Job, SourceConfig
 from autoapply_agent.schemas.application_analytics import (
@@ -354,26 +355,40 @@ def _stage(value: str | None) -> ApplicationStage | None:
         return None
 
 
+class TimelineEvent(NamedTuple):
+    """One ``application_events`` row, as the analytics read it."""
+
+    sequence: int
+    event_type: str
+    from_stage: str | None
+    to_stage: str | None
+    created_at: datetime
+    changes: dict[str, Any] | None
+
+
 def stage_path(
     events: Iterable[tuple[str, str | None, datetime]],
     *,
     fallback: tuple[ApplicationStage, datetime],
+    start: tuple[ApplicationStage, datetime] | None = None,
 ) -> tuple[StageEntry, ...]:
     """Build a stage path from ``(event_type, to_stage, created_at)`` rows in sequence order.
 
     ``tracked`` and ``stage_changed`` events are the steps; a repeated stage is not a
-    move. An application without stage events (not written by the tracker) counts
-    with ``fallback``: its current stage, entered when it was tracked.
+    move. A history without a ``tracked`` event (not written by the tracker) begins in
+    ``start``, the stage its first recorded move left; one without any stage event
+    counts with ``fallback``: its current stage, entered when it was tracked.
 
     Args:
-        events: The application's events up to ``as_of``.
-        fallback: Stage and time to use when no stage event exists.
+        events: The application's replayed events.
+        fallback: Stage and time to use when no stage is known otherwise.
+        start: Stage and time the history began in, when no ``tracked`` event says so.
 
     Returns:
         The path, oldest first; never empty.
     """
 
-    entries: list[StageEntry] = []
+    entries: list[StageEntry] = [StageEntry(*start)] if start is not None else []
     for event_type, to_stage, created_at in events:
         stage = _stage(to_stage)
         if event_type not in _STAGE_EVENTS or stage is None:
@@ -408,18 +423,18 @@ def _recorded_instant(value: object) -> tuple[datetime | None, timedelta]:
     return moment, WHOLE_SECOND_MARGIN if moment.microsecond == 0 else _EXACT
 
 
-def _applied_change(event: _Event) -> dict[str, Any] | None:
+def _applied_change(event: TimelineEvent) -> dict[str, Any] | None:
     """The ``{"from", "to"}`` applied-date change a non-``tracked`` event records, if any."""
 
-    changes = event[3]
-    if event[0] == ApplicationEventType.TRACKED.value or not isinstance(changes, dict):
+    changes = event.changes
+    if event.event_type == ApplicationEventType.TRACKED.value or not isinstance(changes, dict):
         return None
     change = changes.get("applied_at")
     return change if isinstance(change, dict) else None
 
 
 def applied_date(
-    events: Sequence[_Event], replayed: int, column: datetime | None
+    events: Sequence[TimelineEvent], replayed: int, column: datetime | None
 ) -> tuple[datetime | None, timedelta]:
     """The applied date after the first ``replayed`` events of an application.
 
@@ -431,8 +446,10 @@ def applied_date(
     event such as a note never clears it.
 
     Args:
-        events: All of the application's events, in sequence order.
-        replayed: How many of them are replayed (see :func:`replayed_prefix`).
+        events: The application's loaded events in sequence order: the replayed ones
+            first (see :func:`replayed_prefix`), then, for a history without a
+            ``tracked`` event, its later stage and applied-date changes.
+        replayed: How many of them are replayed.
         column: The application's current ``applied_at``.
 
     Returns:
@@ -441,11 +458,12 @@ def applied_date(
     """
 
     tracked = next(
-        (event for event in events if event[0] == ApplicationEventType.TRACKED.value), None
+        (event for event in events if event.event_type == ApplicationEventType.TRACKED.value),
+        None,
     )
     recorded: tuple[datetime | None, timedelta]
     if tracked is not None:
-        start = tracked[3] if isinstance(tracked[3], dict) else {}
+        start = tracked.changes if isinstance(tracked.changes, dict) else {}
         recorded = _recorded_instant(start.get("applied_at"))
     else:
         first = next((change for event in events if (change := _applied_change(event))), None)
@@ -579,8 +597,6 @@ class _Tally:
 
 
 _Pair = tuple[TrackedHistory, Progress]
-_Event = tuple[str, str | None, datetime, dict[str, Any] | None]
-"""``(event_type, to_stage, created_at, changes)`` of one timeline event."""
 _FIXED_GROUPS: dict[BreakdownDimension, tuple[tuple[str, str], ...]] = {
     BreakdownDimension.SCORE_BAND: (
         ("high", f"high (score >= {HIGH_PRIORITY_MIN_SCORE})"),
@@ -977,8 +993,8 @@ def build_report(
 # ---------------------------------------------------------------------------
 
 
-def replayed_prefix(events: Sequence[_Event], as_of: datetime) -> list[_Event]:
-    """The events in sequence order up to the first one recorded after ``as_of``.
+def replayed_prefix(events: Sequence[TimelineEvent], cut: int | None) -> list[TimelineEvent]:
+    """The events recorded before ``cut``, the first sequence recorded after ``as_of``.
 
     The sequence is the order events were recorded. A write that read its clock before
     a concurrent write committed can carry an earlier timestamp than the event before
@@ -986,19 +1002,32 @@ def replayed_prefix(events: Sequence[_Event], as_of: datetime) -> list[_Event]:
     before it (an interview without its move to applied); a prefix never does.
 
     Args:
-        events: An application's events in sequence order.
-        as_of: Reference instant.
+        events: An application's loaded events in sequence order.
+        cut: First sequence recorded after ``as_of`` (None when there is none).
 
     Returns:
         The replayed events.
     """
 
-    prefix: list[_Event] = []
-    for event in events:
-        if as_utc(event[2]) > as_of:
-            break
-        prefix.append(event)
-    return prefix
+    return [event for event in events if cut is None or event.sequence < cut]
+
+
+def initial_stage(events: Sequence[TimelineEvent]) -> ApplicationStage | None:
+    """The stage a history without a ``tracked`` event began in: what its first move left.
+
+    Args:
+        events: The history's loaded events in sequence order (its stage changes after
+            the replay cut included).
+
+    Returns:
+        The ``from_stage`` of its first ``stage_changed`` event, or None.
+    """
+
+    first = next(
+        (event for event in events if event.event_type == ApplicationEventType.STAGE_CHANGED),
+        None,
+    )
+    return _stage(first.from_stage) if first is not None else None
 
 
 async def load_histories(
@@ -1008,8 +1037,12 @@ async def load_histories(
 
     The applications, their jobs and sources and their events are read by a single
     statement (events outer-joined), so they come from one snapshot: a concurrent
-    archive or edit cannot drop the events of an application in scope. Each history is
-    then replayed up to ``as_of`` with :func:`replayed_prefix`.
+    archive or edit cannot drop the events of an application in scope. The statement
+    computes each history's replay cut (the first sequence recorded after ``as_of``,
+    see :func:`replayed_prefix`) and only returns the events before it, plus, for a
+    history without a ``tracked`` event, the later stage and applied-date changes its
+    starting stage and applied date are read from; a past report does not read the
+    rest of the timeline.
 
     Args:
         session: Active async DB session.
@@ -1022,6 +1055,31 @@ async def load_histories(
 
     moment = as_utc(as_of)
     conditions = [*build_conditions(filters, now=moment), Application.created_at <= moment]
+    later = aliased(ApplicationEvent)
+    cut = (
+        select(func.min(later.sequence))
+        .where(later.application_id == Application.id, later.created_at > moment)
+        .scalar_subquery()
+    )
+    tracked = aliased(ApplicationEvent)
+    has_start = (
+        select(tracked.id)
+        .where(
+            tracked.application_id == Application.id,
+            tracked.event_type == ApplicationEventType.TRACKED.value,
+        )
+        .exists()
+    )
+    wanted = or_(
+        cut.is_(None),
+        ApplicationEvent.sequence < cut,
+        and_(
+            ~has_start,
+            ApplicationEvent.event_type.in_(
+                [ApplicationEventType.STAGE_CHANGED.value, ApplicationEventType.UPDATED.value]
+            ),
+        ),
+    )
     rows = await session.execute(
         select(
             Application.id,
@@ -1035,7 +1093,10 @@ async def load_histories(
             Job.score,
             Job.salary_currency,
             SourceConfig.source_type,
+            cut.label("replay_cut"),
+            ApplicationEvent.sequence,
             ApplicationEvent.event_type,
+            ApplicationEvent.from_stage,
             ApplicationEvent.to_stage,
             ApplicationEvent.created_at,
             ApplicationEvent.changes,
@@ -1043,25 +1104,31 @@ async def load_histories(
         .select_from(Application)
         .join(Job, Job.id == Application.job_id)
         .outerjoin(SourceConfig, SourceConfig.id == Job.source_config_id)
-        .outerjoin(ApplicationEvent, ApplicationEvent.application_id == Application.id)
+        .outerjoin(
+            ApplicationEvent, and_(ApplicationEvent.application_id == Application.id, wanted)
+        )
         .where(*conditions)
         .order_by(Application.id.asc(), ApplicationEvent.sequence.asc())
     )
-    grouped: dict[int, tuple[tuple[Any, ...], list[_Event]]] = {}
+    grouped: dict[int, tuple[tuple[Any, ...], int | None, list[TimelineEvent]]] = {}
     for row in rows.tuples():
         head = tuple(row[:11])
-        _, own = grouped.setdefault(head[0], (head, []))
-        if row[11] is not None:
-            own.append((row[11], row[12], row[13], row[14]))
+        _, _, loaded = grouped.setdefault(head[0], (head, row[11], []))
+        if row[12] is not None:
+            loaded.append(TimelineEvent(*row[12:]))
     histories: list[TrackedHistory] = []
-    for head, recorded in grouped.values():
+    for head, replay_cut, loaded in grouped.values():
         (application_id, job_id, stage, applied_at, created_at, title, company) = head[:7]
         location, score, salary_currency, source_type = head[7:]
         created = as_utc(created_at)
-        own = replayed_prefix(recorded, moment)
+        own = replayed_prefix(loaded, replay_cut)
         # The applied date as the timeline recorded it up to as_of (a later PATCH that
         # backdates it does not rewrite a past report).
-        applied_at, applied_margin = applied_date(recorded, len(own), applied_at)
+        applied_at, applied_margin = applied_date(loaded, len(own), applied_at)
+        has_tracked = any(
+            event.event_type == ApplicationEventType.TRACKED.value for event in loaded
+        )
+        first_stage = None if has_tracked else initial_stage(loaded)
         histories.append(
             TrackedHistory(
                 application_id=application_id,
@@ -1075,10 +1142,11 @@ async def load_histories(
                 created_at=created,
                 applied_at=as_utc(applied_at) if applied_at is not None else None,
                 entries=stage_path(
-                    (event[:3] for event in own),
+                    ((event.event_type, event.to_stage, event.created_at) for event in own),
                     fallback=(_stage(stage) or ApplicationStage.SAVED, created),
+                    start=(first_stage, created) if first_stage is not None else None,
                 ),
-                last_activity_at=max((as_utc(event[2]) for event in own), default=created),
+                last_activity_at=max((as_utc(event.created_at) for event in own), default=created),
                 applied_at_margin=applied_margin,
             )
         )
