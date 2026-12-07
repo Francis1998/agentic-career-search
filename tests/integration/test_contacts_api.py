@@ -7,9 +7,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, delete, event
+from sqlalchemy.orm import ORMExecuteState, Session
 
+from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import ApplicationContact, Contact
 from autoapply_agent.services import contacts as contact_service
 from tests.integration import test_applications_api as tracker_tests
@@ -334,3 +335,75 @@ def test_ids_of_deleted_contacts_are_never_reused(client: TestClient) -> None:
     client.delete(f"/contacts/{deleted}")
 
     assert contact(client, "Zoe Park") == deleted + 1
+
+
+@pytest.fixture()
+def before_delete(sqlite_database_url: str) -> Iterator[Callable[[type[Any], RivalWrite], None]]:
+    """Commit a rival write right before the request's next ``DELETE`` on a model runs.
+
+    ``before_delete(Model, write)``: the request has read and checked everything and is
+    about to send ``DELETE FROM <model's table>``; ``write`` commits first in a session of
+    its own.
+    """
+
+    engine = create_engine(sqlite_database_url.replace("+aiosqlite", ""))
+    armed: list[tuple[type[Any], RivalWrite]] = []
+
+    def run_rival(state: ORMExecuteState) -> None:
+        mapper = state.bind_mapper
+        if armed and state.is_delete and mapper is not None and mapper.class_ is armed[-1][0]:
+            _, write = armed.pop()
+            with Session(engine) as other, other.begin():
+                write(other)
+
+    event.listen(Session, "do_orm_execute", run_rival)
+    try:
+        yield lambda model, write: armed.append((model, write))
+    finally:
+        event.remove(Session, "do_orm_execute", run_rival)
+        engine.dispose()
+
+
+def test_deleting_a_contact_another_request_just_linked_is_409_and_keeps_it(
+    client: TestClient, before_delete: Callable[[type[Any], RivalWrite], None]
+) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+
+    def link(other: Session) -> None:
+        now = utc_now()
+        other.add(
+            ApplicationContact(
+                application_id=application,
+                contact_id=sam,
+                relationship="recruiter",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        other.add(rival_event(application, 2, "contact_linked", changes={"contact_id": sam}))
+
+    before_delete(Contact, link)
+    response = client.delete(f"/contacts/{sam}")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith(f"contact {sam} is still linked to 1 application")
+    assert client.get(f"/contacts/{sam}").status_code == 200
+    linked = client.get(f"/applications/{application}/contacts").json()
+    assert [item["contact_id"] for item in linked] == [sam]
+
+
+def test_linking_a_contact_another_request_deletes_meanwhile_is_404(
+    client: TestClient, rival: Callable[[RivalWrite], None]
+) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+
+    rival(lambda other: other.execute(delete(Contact).where(Contact.id == sam)))
+    response = client.put(
+        f"/applications/{application}/contacts/{sam}", json={"relationship": "recruiter"}
+    )
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "contact not found"}
+    assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]

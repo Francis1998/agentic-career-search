@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from autoapply_agent.api.deps import get_clock
 from autoapply_agent.core.time import utc_now
-from autoapply_agent.db.models import Application, Interview, InterviewInterviewer
+from autoapply_agent.db.models import Application, Contact, Interview, InterviewInterviewer
 from autoapply_agent.services import interviews as interview_service
 from autoapply_agent.services.interview_export import INTERVIEW_CSV_COLUMNS
 from tests.integration import test_applications_api as tracker_tests
@@ -811,3 +811,25 @@ def test_a_naive_start_is_read_in_the_zone_another_request_just_set(
     moved = response.json()
     assert (moved["timezone"], moved["starts_at"]) == ("Europe/Berlin", "2026-12-11T08:00:00Z")
     assert moved["local_start"] == "2026-12-11T09:00+01:00"
+
+
+def test_scheduling_with_an_interviewer_another_request_deletes_meanwhile_is_404(
+    client: TestClient, rival: Callable[[RivalWrite], None]
+) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+
+    rival(lambda other: other.execute(delete(Contact).where(Contact.id == sam)))
+    response = client.post(
+        f"/applications/{application}/interviews",
+        json={
+            "kind": "phone",
+            "starts_at": "2026-12-10T10:00:00Z",
+            "interviewer_contact_ids": [sam],
+        },
+    )
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": f"interviewer contact {sam} not found"}
+    assert client.get(f"/applications/{application}/interviews").json() == []
+    assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]
