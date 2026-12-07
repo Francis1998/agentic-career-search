@@ -5,7 +5,7 @@
 Offline HITL helper for `offered_usd` bands.
 Gap vs Carta/Pulley/Shareworks equity-refresh grant planners. Distinct from `PhantomEquityLiquidityGapAdvisor` / `RsuSupplementalWithholdingGapAdvisor`.
 
-Optional polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

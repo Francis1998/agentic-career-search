@@ -195,7 +195,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 
 Provider integration is built into the code path and is optional: deterministic scoring
 and decision traces work without any key. Each default is a provider's cost-efficient
-current model (line-ups verified 2026-11-19 on the linked provider pages):
+current model (line-ups verified 2026-12-06 on the linked provider pages):
 
 | Provider | `LLM_PROVIDER` | Default model | Request shape |
 |---|---|---|---|
@@ -222,13 +222,21 @@ Other current models:
   price until the 3.8 Flash introductory rate ends on 2026-12-31),
   [`gemini-4-neon`](https://aistudio.google.com/docs/whats-new-gemini-4-neon) (GA
   2026-11-18; between Hydrogen and Carbon, with quality close to Carbon at a lower token
-  cost per task; paid tier only), `gemini-4-argon`, `gemini-4-carbon` (strongest
-  reasoning).
+  cost per task; paid tier only),
+  [`gemini-4-carbon`](https://aistudio.google.com/docs/models/gemini-4-carbon) (strongest
+  reasoning; paid tier only; $4 / $20 per 1M tokens since its introductory price ended on
+  2026-11-30).
 - Kimi: `kimi-k3.1-pro-highspeed` (same intelligence, about 2-3x the speed).
   Kimi K2 models are retiring by the end of December 2026 and closed to new users on
   2026-10-31 ([Moonshot](https://platform.kimi.ai/docs/models)).
+- Lifecycle: Gemini 4 Argon (`gemini-4-argon`) is deprecated since 2026-12-01; from
+  2026-12-15 Google serves every request with `gemini-4-carbon` at Carbon rates, so set
+  `GEMINI_MODEL=gemini-4-carbon` (or `gemini-4-neon` for faster, cheaper turns). The
+  deprecated `gemini-2.5-pro` and `gemini-2.5-flash` are served by `gemini-3.8-flash` and
+  `gemini-3.5-flash-lite` since 2026-12-01, and Claude Sonnet 4.5 was retired on 2026-11-30.
+  See the [model lifecycle table](CONFIGURATION.md#model-lifecycle-verified-2026-12-06).
 
-See each provider's page for pricing; [CONFIGURATION.md](CONFIGURATION.md#newest-models-verified-2026-11-19)
+See each provider's page for pricing; [CONFIGURATION.md](CONFIGURATION.md#newest-models-verified-2026-12-06)
 lists the limits, prices and request shape of the models added on 2026-11-19.
 
 Enable provider enrichment:

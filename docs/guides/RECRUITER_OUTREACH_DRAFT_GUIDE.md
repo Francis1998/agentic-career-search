@@ -6,7 +6,7 @@ Generate deterministic, offline **email** and **direct message (DM)** outreach
 drafts for human review. Never auto-sends. Closes the gap vs Teal/Huntr templates
 and one-click apply flows that fire messages without a HITL gate.
 
-Optional later polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional later polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 The draft itself stays deterministic.
 
 ## Why this exists

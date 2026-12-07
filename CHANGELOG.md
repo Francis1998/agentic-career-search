@@ -752,6 +752,23 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `external_id`. See ADR-086.
 
 ### Changed
+- Model lifecycle refresh (2026-12-06, verified on the Google, Anthropic and Moonshot
+  pages): Gemini 4 Argon (`gemini-4-argon`) is no longer presented as a current model.
+  Google deprecated it on 2026-12-01 and, from 2026-12-15, serves every request with
+  `gemini-4-carbon` at Carbon rates (same schema, rate limits and $4 / $20 Standard
+  price). README, `CONFIGURATION.md`, `.env.example` and `docs/TROUBLESHOOTING.md` now
+  offer `gemini-4-carbon` (direct replacement) or `gemini-4-neon` (faster) instead, and
+  a new *Model lifecycle* table in `CONFIGURATION.md` records Argon, the `gemini-2.5-pro`
+  / `gemini-2.5-flash` routing to `gemini-3.8-flash` / `gemini-3.5-flash-lite`
+  (2026-12-01), the Claude Sonnet 4.5 retirement (2026-11-30), Claude Opus 4.5
+  (retiring 2027-01-22), Kimi K2.6 / K2.7 Code (retiring at the end of December 2026), the
+  end of the Carbon introductory price and timeout advice for Carbon's longer thinking.
+  The optional-enrichment phrase in 354 guides and module docstrings now reads "GPT-6.2
+  Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro" (one reviewed `perl`
+  replacement), and the model-stack doc guard flags Gemini 4 Argon outside deprecation
+  notices and also scans `.env.example`. Defaults are unchanged (`gemini-3.8-flash`,
+  `claude-haiku-5-5`, `gpt-6-luna`, `kimi-k3.1-pro`); `gemini-4-argon` stays accepted
+  and keeps the Gemini 4 request shape.
 - LLM enrichment docs follow the model line-ups verified on 2026-11-19 on the OpenAI and
   Google model pages (Anthropic and Moonshot are unchanged). README, `CONFIGURATION.md`,
   `docs/CONFIGURATION.md`, `.env.example`, `ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`
