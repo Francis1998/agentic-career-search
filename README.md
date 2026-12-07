@@ -6,7 +6,34 @@
 career boards (119 ATS and job-board adapters: Greenhouse, Lever, Workday, Ashby,
 SmartRecruiters, schema.org JSON-LD and more). A worker runs cancellable discovery runs
 that score every posting and record why, then you search, export and subscribe to the
-results.
+results. It does not apply to jobs.
+
+## Try the agent on a three-job board
+
+Which job best fits the search **remote Python backend engineer**? Which best fits a
+profile with **Python, Kubernetes and platform engineering**? Run both rankings on the
+same [synthetic board](examples/discovery/board.html):
+
+```bash
+git clone https://github.com/Francis1998/agentic-career-search.git && cd agentic-career-search
+uv sync --extra dev --frozen
+uv run --offline --frozen python scripts/demo_discovery.py
+```
+
+The demo registers a source with `POST /source-configs` and queues it with `POST /runs`.
+The worker's JSON-LD adapter reads one page on loopback; no rows or scores are seeded.
+After dependency installation you need no Internet access, API keys or personal data.
+
+| Discovered job | Query score / tier | Skill coverage |
+|---|---|---|
+| Python Backend Engineer | 0.8739 / high | 1 of 2 (missing backend development) |
+| Platform Engineer (Kubernetes) | 0.7212 / medium | **2 of 2** |
+| Payroll Analyst (Excel) | 0.5172 / low | 0 of 1 |
+
+Open the printed `trace.json`: it contains the queued and terminal run, eight ordered
+events, scored jobs with rationale and the `/jobs/match` response. The companion
+SQLite database is yours to query. [Follow the offline portfolio walkthrough](docs/guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist)
+to explain why the two rankings disagree or inspect the same run over HTTP.
 
 ![Job search, export and Atom feed — real terminal session](assets/demo/job-search-export-feed.gif)
 
@@ -14,8 +41,8 @@ results.
 
 Job-search automation usually fails in practice because it:
 
-- **can't explain its ranking** → every job stores a deterministic score, priority tier,
-  matched terms, rationale and plan steps (`raw.agent_decision`);
+- **can't explain its ranking** → every job stores `score` and advisory `plan_steps`,
+  plus its priority tier, matched terms and rationale under `raw.agent_decision`;
 - **breaks silently** → one adapter contract with timeouts, bounded scope and per-source
   `source.failed` events instead of a crashed script;
 - **can't be steered** → runs follow a `queued → running → completed / cancelled / failed`
@@ -29,8 +56,8 @@ Job-search automation usually fails in practice because it:
   semantics, so a laptop waking up never triggers a burst of catch-up runs;
 - **can't be asked about** → a read-only MCP server lets Claude Desktop, Claude Code,
   VS Code or Cursor search your feed and explain any score;
-- **depends on one LLM** → enrichment is optional and works with the current OpenAI,
-  Anthropic, Google and Kimi models, while the deterministic core runs offline.
+- **depends on one LLM** → provider adapters for GPT, Claude, Gemini and Kimi can
+  add optional summaries; the deterministic core runs without any of them.
 
 ## How it works
 
@@ -50,20 +77,20 @@ flowchart LR
     DB --> MATCH["Resume match<br/>POST /jobs/match"]
 ```
 
-Every step is observable through `GET /runs/{run_id}/events`, and every stored job carries
-its decision trace. See [ARCHITECTURE.md](ARCHITECTURE.md) for the state machine and
-event types.
+Inspect run and source lifecycles and per-job decisions through `GET /runs/{run_id}/events`.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the state machine and event types.
 
-## 60-second quickstart
+## Explore search and exports on a seeded feed
+
+For a larger feed with sample descriptions and pay ranges, use the separate seed
+below after installing dependencies. Unlike the discovery demo above, it supplies the
+scored rows; you don't need to run a worker.
 
 ```bash
-git clone https://github.com/Francis1998/agentic-career-search.git && cd agentic-career-search
-uv sync --extra dev --frozen
 export DATABASE_URL=sqlite+aiosqlite:///./demo.db
 
-# Offline: seed demo jobs and serve them (no network, no keys)
 uv run python scripts/seed_demo_jobs.py
-ENABLE_WORKER=false uv run uvicorn autoapply_agent.main:app --port 8000 &
+ENABLE_WORKER=false ENABLE_SCHEDULER=false uv run uvicorn autoapply_agent.main:app --port 8000 &
 # Wait up to 10 s for the server, then check it: continue once this prints {"status":"ready"}
 for _ in $(seq 50); do curl -sf localhost:8000/health/ready >/dev/null && break; sleep 0.2; done
 curl -sS localhost:8000/health/ready
@@ -141,14 +168,15 @@ curl -sS localhost:8000/schedules/1/history | jq -r '.[] | "\(.kind) \(.reason)"
 cadences, DST rules, `skip` / `buffer_one`, misfire coalescing, pause / resume / trigger,
 every endpoint and the MCP tools.
 
-For live data, start the API with the worker enabled (omit `ENABLE_WORKER=false`), then
-register a public board and start a run:
+For live data (not part of the offline demo), stop the seeded API and start it on a
+separate database with the worker enabled. Register a permitted public board and
+scope the discovery run to its returned ID:
 
 ```bash
-curl -s -X POST localhost:8000/source-configs -H 'content-type: application/json' \
-  -d '{"name":"gitlab","source_type":"greenhouse","base_url":"https://boards.greenhouse.io/gitlab"}'
-curl -s -X POST localhost:8000/runs -H 'content-type: application/json' \
-  -d '{"query":"backend engineer python remote"}'
+SOURCE=$(curl -fsS localhost:8000/source-configs -H 'content-type: application/json' \
+  -d '{"name":"gitlab","source_type":"greenhouse","base_url":"https://boards.greenhouse.io/gitlab"}' | jq -er .id)
+jq -n --argjson id "$SOURCE" '{query:"backend engineer python remote", source_config_ids:[$id]}' \
+  | curl -fsS localhost:8000/runs -H 'content-type: application/json' -d @-
 ```
 
 [PORTFOLIO_WALKTHROUGH.md](docs/guides/PORTFOLIO_WALKTHROUGH.md) follows one real search
@@ -187,15 +215,17 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Run schedules | `/schedules`: recurring discovery runs every N minutes (≥ 15) or on a 5-field cron in an IANA time zone (DST gaps skipped, repeated hours fire once); overlap `skip` / `buffer_one`, missed fires coalesced into one run, pause with a note, trigger now, deterministic jitter, exactly-once claims, append-only history, cron preview; MCP `list_schedules` / `get_schedule`; discovery only | [Run schedules guide](docs/guides/RUN_SCHEDULES_GUIDE.md) |
 | AI assistants (MCP) | Read-only stdio MCP server: search, decision traces, plain-language score explanations, runs and events; audit log with hashed arguments | [MCP server guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | LLM enrichment | Optional summaries from GPT-6 / 6.2, Claude 5.5 / Fable 5.2, Gemini 3.8 / 4 or Kimi K3.1 models | [CONFIGURATION.md](CONFIGURATION.md) |
-| Alerts | Fail-soft webhook for high-priority jobs (Slack, Discord, custom) | [CONFIGURATION.md](CONFIGURATION.md) |
+| Alerts | Poll the Atom feed; a separate fail-soft webhook helper can be called by integrations, not by the built-in worker | [Webhook guide](docs/guides/PRIORITY_ALERT_WEBHOOK_GUIDE.md) |
 | Career toolkit | 175+ offline, human-in-the-loop helpers (fit, salary bands, interview prep, offer and benefit gap advisors) | [Use-case catalog](docs/USE_CASE_CATALOG.md) |
 | Operations | Health probes, Alembic migrations, CI (ruff, mypy, pytest), weekly security scan | [DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 
 ## LLM enrichment (current model stack)
 
-Provider integration is built into the code path and is optional: deterministic scoring
-and decision traces work without any key. Each default is a provider's cost-efficient
-current model (line-ups verified 2026-11-19 on the linked provider pages):
+The worker can request a short summary from **one** configured provider after it scores
+a job. A successful reply adds `raw.llm_enrichment`, a plan note and an
+`agent.llm_enrichment` event; it doesn't change the score or execute a tool. Without a
+key or usable reply, the deterministic trace stands. These are the repository's request
+shapes and configured defaults, not live provider checks by the demo:
 
 | Provider | `LLM_PROVIDER` | Default model | Request shape |
 |---|---|---|---|
@@ -204,7 +234,8 @@ current model (line-ups verified 2026-11-19 on the linked provider pages):
 | [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-3.8-flash` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4 keeps Google's default output limit; no sampling parameters |
 | [Moonshot Kimi](https://platform.kimi.ai/docs/api/models-overview.md) | `kimi` | `kimi-k3.1-pro` | OpenAI-compatible; `reasoning_effort: low`; `temperature` is fixed at 1.0 by K3 and never sent |
 
-Other current models:
+<details>
+<summary>Other model choices and provider release notes (2026-11-19)</summary>
 
 - OpenAI: `gpt-6.1-terra` (fast and efficient),
   [`gpt-6.2-sol`](https://developers.openai.com/api/docs/models/gpt-6.2-sol) (released
@@ -231,6 +262,8 @@ Other current models:
 See each provider's page for pricing; [CONFIGURATION.md](CONFIGURATION.md#newest-models-verified-2026-11-19)
 lists the limits, prices and request shape of the models added on 2026-11-19.
 
+</details>
+
 Enable provider enrichment:
 
 ```env
@@ -243,7 +276,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 ## API at a glance
 
 - `POST /source-configs` create source adapter configs
-- `GET /source-configs` list enabled sources
+- `GET /source-configs` list configured sources (the worker selects enabled ones)
 - `POST /runs` enqueue autonomous run
 - `GET /runs/{run_id}` inspect run state
 - `GET /runs/{run_id}/events` inspect event timeline
@@ -270,7 +303,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | Document | What it covers |
 |---|---|
 | [QUICKSTART.md](QUICKSTART.md) | Local setup and a first run |
-| [docs/guides/PORTFOLIO_WALKTHROUGH.md](docs/guides/PORTFOLIO_WALKTHROUGH.md) | One real job search, end to end |
+| [docs/guides/PORTFOLIO_WALKTHROUGH.md](docs/guides/PORTFOLIO_WALKTHROUGH.md) | Reproducible offline shortlist and traces; a separate recorded live-board search |
 | [docs/guides/JOB_SEARCH_EXPORT_GUIDE.md](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md) | Filters, CSV/JSONL export, Atom feed |
 | [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP_SERVER_GUIDE.md) | Read-only MCP server for AI assistants: client setup, tools, privacy |
 | [docs/guides/RESUME_JOB_MATCH_GUIDE.md](docs/guides/RESUME_JOB_MATCH_GUIDE.md) | Resume-to-job match: API + MCP reference, skill lexicon, ranking, privacy |

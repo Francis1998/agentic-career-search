@@ -166,6 +166,27 @@ def test_jsonld_deduplicates_by_url() -> None:
     assert jobs[0].title == "Role A"
 
 
+def test_wrapped_posting_urls_resolve_before_deduplication() -> None:
+    html = """
+    <script type="application/ld+json">
+    [
+      {"@type":"JobPosting", "title":"First", "url":[null, " ", {"@id":"_:b0"}, "/jobs/one"]},
+      {"@type":"JobPosting", "title":"Mirror", "url":{"@id":"/jobs/one"}},
+      {"@type":"JobPosting", "title":"Second", "url":[{"@id":"two"}]},
+      {"@type":"JobPosting", "title":"No link", "url":[{"name":"no link"}, {"@id":"urn:demo:4"}]}
+    ]
+    </script>
+    """
+    board = "https://board.example/careers/list"
+    jobs = JsonLdAdapter("test-agent")._parse_html(board, html, max_jobs=10)
+
+    assert [(job.title, job.url) for job in jobs] == [
+        ("First", "https://board.example/jobs/one"),
+        ("Second", "https://board.example/careers/two"),
+        ("No link", board),
+    ]
+
+
 URLLESS_POSTINGS_HTML = """
 <script type="application/ld+json">
 [

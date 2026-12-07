@@ -2,14 +2,16 @@
 
 ## Scope and Safety Boundaries
 
-- This project only fetches public career pages over HTTP.
+- Discovery is intended for public career pages and board APIs. Source URLs are
+  supplied by the operator, not checked against a public-site allowlist; restrict
+  who can configure your API. The [offline demo](docs/guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist)
+  fetches a synthetic page on loopback and doesn't open any posting links.
 - No login, account handling, CAPTCHA bypass, or anti-bot evasion is implemented.
 - No browser credential automation is included.
 - No hidden background submission behavior is implemented.
-- Run schedules (`/schedules`) are the only thing that starts work in the background, and
-  only on a cadence the user created and can list, pause or delete: each fire queues an
-  ordinary discovery run that fetches and scores public postings. Schedules never apply to
-  jobs, fill in forms, contact employers or recruiters, or submit anything.
+- The background worker processes runs queued by `POST /runs` or by user-created
+  schedules (`/schedules`). Each run fetches and scores postings. A high tier and the
+  suggestions in `plan_steps` do not apply to a job, fill a form or contact anyone.
 
 ## Operational Controls
 
@@ -35,6 +37,10 @@
 ## Data Handling
 
 - Persisted data includes fetched posting metadata and deterministic scoring/planning outputs.
+- Optional LLM enrichment sends the query, posting title/company/location and
+  deterministic rationale to the selected provider; avoid sensitive data in queries.
+  It is off by default. The separate alert helper can send posting details to a
+  configured webhook if an integration calls it; the standard worker does not.
 - Avoid storing secrets in source configs.
 - Use `.env` for local configuration and keep it out of git.
 - Resume text sent to `POST /jobs/match` or `match_resume_to_jobs` is processed in memory

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -206,13 +206,6 @@ class JsonLdAdapter(CareerSourceAdapter):
         if not isinstance(title, str) or not title.strip():
             return None
 
-        posting_url = node.get("url")
-        absolute_url = (
-            urljoin(base_url, posting_url)
-            if isinstance(posting_url, str) and posting_url.strip()
-            else base_url
-        )
-
         office = cls._extract_location(node.get("jobLocation"))
         regions = cls._extract_regions(node.get("applicantLocationRequirements"))
         location = (
@@ -228,10 +221,30 @@ class JsonLdAdapter(CareerSourceAdapter):
             title=title.strip(),
             location=location,
             company=company,
-            url=absolute_url,
+            url=cls._posting_url(base_url, node.get("url")),
             raw={"source": "jsonld"},
             compensation=cls._extract_compensation(node),
         )
+
+    @staticmethod
+    def _posting_url(base_url: str, value: object) -> str:
+        """Resolve the first posting link (text or a JSON-LD IRI reference)."""
+
+        for item in value if isinstance(value, list) else [value]:
+            ref = item.get("@id") if isinstance(item, dict) else item
+            if not isinstance(ref, str):
+                continue
+            ref = ref.strip()
+            if not ref or ref.startswith("_:"):
+                continue
+            try:
+                url = urljoin(base_url, ref)
+                parsed = urlsplit(url)
+                if parsed.scheme in {"http", "https"} and parsed.hostname:
+                    return url
+            except ValueError:
+                continue
+        return base_url
 
     @classmethod
     def _extract_compensation(cls, node: dict[str, object]) -> Compensation | None:
