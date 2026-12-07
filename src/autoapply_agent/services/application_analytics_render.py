@@ -8,6 +8,8 @@
 * Markdown is a compact report; captured text (titles, companies) is escaped so it
   cannot add links, images or table cells.
 * Plain text is the short summary the MCP tool returns next to ``structuredContent``.
+
+Every rendering states ``as_of`` to the microsecond, so a copied instant replays the report.
 """
 
 from __future__ import annotations
@@ -16,7 +18,6 @@ import csv
 import io
 import re
 from collections.abc import Iterator
-from datetime import UTC, datetime
 
 from autoapply_agent.schemas.application_analytics import (
     ApplicationAnalyticsRead,
@@ -24,7 +25,7 @@ from autoapply_agent.schemas.application_analytics import (
     RateRead,
 )
 from autoapply_agent.services.application_analytics import SMALL_SAMPLE_MIN_N
-from autoapply_agent.services.job_export import neutralize_csv_cell, rfc3339
+from autoapply_agent.services.job_export import neutralize_csv_cell, rfc3339_exact
 
 ANALYTICS_CSV_COLUMNS: tuple[str, ...] = (
     "section",
@@ -42,12 +43,6 @@ _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
 _WHITESPACE = re.compile(r"\s+")
 
 _Row = list[str]
-
-
-def exact_instant(value: datetime) -> str:
-    """RFC 3339 UTC text that keeps fractional seconds, so an echoed ``as_of`` replays."""
-
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _number(value: str | float | None) -> str:
@@ -103,7 +98,7 @@ def _group_rows(dimension: str, group: BreakdownGroupRead) -> Iterator[_Row]:
 def analytics_csv_rows(report: ApplicationAnalyticsRead) -> Iterator[_Row]:
     """Flatten a report into rows matching :data:`ANALYTICS_CSV_COLUMNS`."""
 
-    yield _row("report", "", "", "as_of", exact_instant(report.as_of))
+    yield _row("report", "", "", "as_of", rfc3339_exact(report.as_of))
     yield _row("report", "", "", "timezone", report.timezone)
     for name, value in report.filters.model_dump(mode="json").items():
         if isinstance(value, bool):
@@ -243,7 +238,7 @@ def render_analytics_markdown(report: ApplicationAnalyticsRead) -> str:
     lines = [
         "# Job-search analytics",
         "",
-        f"As of {rfc3339(report.as_of)} · {summary.applications} tracked applications "
+        f"As of {rfc3339_exact(report.as_of)} · {summary.applications} tracked applications "
         f"({scope}) · {summary.applied} applied · {summary.open} open · weeks in "
         f"{report.timezone}",
         "",
@@ -369,7 +364,7 @@ def render_analytics_text(report: ApplicationAnalyticsRead) -> str:
     funnel = " → ".join(f"{step.stage.value} {step.reached}" for step in report.funnel)
     timing = report.response.days_to_first_response
     lines = [
-        f"As of {rfc3339(report.as_of)}: {summary.applications} tracked, {summary.applied} "
+        f"As of {rfc3339_exact(report.as_of)}: {summary.applications} tracked, {summary.applied} "
         f"applied, {summary.open} open.",
         f"Funnel: {funnel}",
         f"Response {rate_text(summary.response_rate)}; interview "

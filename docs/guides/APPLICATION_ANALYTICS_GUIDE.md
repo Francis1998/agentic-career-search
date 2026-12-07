@@ -57,8 +57,8 @@ advisor that never reads the tracked history.
 ## Quickstart
 
 Offline, from the repository root (the seed replays 32 histories through the tracker with
-timestamps over the last ten weeks; it refuses a database that already holds jobs, runs,
-sources or applications, so use a new file):
+timestamps over the last ten weeks; it refuses a database that already holds any data,
+including run schedules, so use a new file):
 
 ```bash
 export DATABASE_URL=sqlite+aiosqlite:///./analytics-demo.db
@@ -262,7 +262,7 @@ wrapped here and its `_meta` shortened to `{...}`):
 ```text
 $ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"application_analytics",
   "arguments":{"stale_after_days":21},"_meta":{...}}}' | career-search-mcp --database-url $DATABASE_URL
-As of 2026-12-07T01:56:40Z: 32 tracked, 29 applied, 16 open.
+As of 2026-12-07T03:08:53.843890Z: 32 tracked, 29 applied, 16 open.
 Funnel: saved 32 → applied 29 → interview 12 → offer 2 → accepted 0
 Response 69.0% (95% CI 50.8-82.7%, n=29); interview 41.4% (95% CI 25.5-59.3%, n=29); offer 6.9% (95% CI 1.9-22.0%, n=29).
 Days to first response: median 7, p75 9 (n=20); 9 awaiting.
@@ -410,14 +410,27 @@ application archived after `as_of` is hidden unless `include_archived=true`.
   `saved` is not), every visit is timed and the current stage decides the outcome.
 - **Unusual data.** An `applied_at` later than the recorded response has no response time
   (it is left out of the timing, not counted as zero). An application without stage
-  events counts with its current stage from the moment it was tracked.
+  events counts with its current stage from the moment it was tracked. One without a
+  `tracked` event (imported outside the tracker) starts in the stage its first recorded
+  move left, from the moment it was tracked, and keeps its `applied_at` until an event
+  changes it.
+- **Sub-second precision.** Event payloads keep fractional seconds; older ones truncated
+  applied dates to the second, so a whole-second applied date only says the instant lies
+  within that second, and a response inside that second gets no response time.
+- **Concurrent writes.** Each history is replayed in the order events were recorded, up
+  to the first event recorded after `as_of`: a write stamped slightly earlier than the
+  event before it never shows up in a past report without that event.
 
 ## Performance
 
 The report costs one SQL statement whatever the number of applications: the applications
-in scope with their job, source and events up to `as_of` (outer-joined, served by the
+in scope with their job, source and replayed events (outer-joined, served by the
 `(application_id, sequence)` unique index), so everything comes from one snapshot even
-while the tracker is being written to; then one pass in Python. The test suite builds
+while the tracker is being written to; then one pass in Python. The statement computes
+each history's replay cut (the first event recorded after `as_of`) and returns only the
+events before it, so a report for an early `as_of` does not read the rest of the
+timeline (a history without a `tracked` event also returns its later stage and
+applied-date changes, which say where it started). The test suite builds
 5,000 applications with up to five stage events each and asserts exactly one SQL
 statement; on a laptop the report takes about 0.1 s. No index or table was added.
 

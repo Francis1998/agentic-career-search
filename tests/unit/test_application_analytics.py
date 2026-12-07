@@ -53,6 +53,7 @@ from autoapply_agent.db.models import (
     ApplicationEvent,
     Job,
     Run,
+    RunSchedule,
     RunStatus,
     SourceConfig,
     SourceType,
@@ -835,3 +836,233 @@ async def test_the_demo_seeder_only_fills_an_empty_database(
     async with factory() as session:
         assert await session.scalar(select(func.count()).select_from(Application)) == 0
         assert await session.scalar(select(func.count()).select_from(Job)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Post-merge review findings (PR #360)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_demo_seeder_refuses_a_database_with_only_a_schedule(
+    factory: async_sessionmaker[AsyncSession], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with factory() as session:
+        # A schedule without source ids runs every enabled source: demo sources included.
+        session.add(
+            RunSchedule(name="weekday", kind="interval", interval_minutes=60, start_at=BASE)
+        )
+        await session.commit()
+    seeder = _demo_seeder()
+    used = f"sqlite+aiosqlite:///{tmp_path / 'analytics.db'}"
+    monkeypatch.setattr(seeder, "settings", Settings(DATABASE_URL=used, ENVIRONMENT="test"))
+
+    with pytest.raises(SystemExit, match="run_schedules"):
+        await seeder.seed_analytics_demo()
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(SourceConfig)) == 0
+
+
+async def test_replay_stops_at_the_first_event_recorded_after_as_of(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = await replay(session, jobs["A"], [(0, S.SAVED)])
+        # A write that read its clock (day 1) before a concurrent move to applied
+        # committed (day 2) is appended after it: sequence and time disagree.
+        await force_move(session, application, S.APPLIED, 2)
+        await force_move(session, application, S.INTERVIEW, 1)
+        await session.commit()
+
+    report = await report_for(factory, as_of=day(1.5))
+
+    # On day 1.5 the move to applied had not happened, so neither had the interview.
+    assert [step.reached for step in report.funnel] == [1, 0, 0, 0, 0]
+    assert report.outcomes.in_progress == {"saved": 1, "applied": 0, "interview": 0}
+
+
+async def test_an_unrelated_event_keeps_the_applied_date_of_a_row_without_a_timeline(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        # Imported outside the tracker: applied five days before it was tracked, no events.
+        imported = Application(
+            job_id=jobs["A"],
+            stage="applied",
+            applied_at=day(-5),
+            stage_changed_at=day(0),
+            created_at=day(0),
+            updated_at=day(0),
+        )
+        session.add(imported)
+        await session.flush()
+        await update_application(
+            session, imported, ApplicationPatch(note="Called the recruiter"), now=day(3)
+        )
+        await session.commit()
+
+    report = await report_for(factory, as_of=day(10))
+
+    assert report.response.awaiting_days.max_days == 15.0
+
+
+async def test_applied_dates_keep_fractional_seconds_in_the_timeline(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    response_at = day(2) + timedelta(milliseconds=500)
+    corrected = day(2) + timedelta(milliseconds=900)
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = await replay(session, jobs["A"], [(0, S.SAVED), (1, S.APPLIED)])
+        await update_application(
+            session, application, ApplicationPatch(stage=S.INTERVIEW), now=response_at
+        )
+        # Later the user corrects the applied date to 0.4 s after that response.
+        event = await update_application(
+            session, application, ApplicationPatch(applied_at=corrected), now=day(3)
+        )
+        await session.commit()
+
+    assert event is not None and event.changes is not None
+    assert event.changes["applied_at"]["to"] == "2026-11-04T09:00:00.900000Z"
+    report = await report_for(factory, as_of=day(4))
+    # The response came before the corrected applied date: no response time.
+    assert report.response.days_to_first_response.n == 0
+
+
+async def test_a_whole_second_applied_date_does_not_measure_a_response_within_that_second(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = Application(
+            job_id=jobs["A"],
+            stage="interview",
+            applied_at=day(1) + timedelta(milliseconds=200),
+            stage_changed_at=day(1),
+            created_at=day(0),
+            updated_at=day(1),
+        )
+        session.add(application)
+        await session.flush()
+        # Older tracker versions stored applied dates truncated to the second.
+        session.add_all(
+            [
+                ApplicationEvent(
+                    application_id=application.id,
+                    sequence=1,
+                    event_type="tracked",
+                    to_stage="saved",
+                    changes={"job_id": jobs["A"]},
+                    created_at=day(0),
+                ),
+                ApplicationEvent(
+                    application_id=application.id,
+                    sequence=2,
+                    event_type="stage_changed",
+                    from_stage="saved",
+                    to_stage="applied",
+                    changes={"applied_at": {"from": None, "to": "2026-11-03T09:00:00Z"}},
+                    created_at=day(1) + timedelta(milliseconds=200),
+                ),
+                ApplicationEvent(
+                    application_id=application.id,
+                    sequence=3,
+                    event_type="stage_changed",
+                    from_stage="applied",
+                    to_stage="interview",
+                    created_at=day(1) + timedelta(milliseconds=700),
+                ),
+            ]
+        )
+        await session.commit()
+
+    report = await report_for(factory, as_of=day(2))
+
+    # The true applied date lies somewhere in 09:00:00-09:00:01: the order is unknown.
+    assert report.response.responded == 1
+    assert report.response.days_to_first_response.n == 0
+
+
+async def test_a_past_report_reads_only_the_replayed_events(
+    factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = await replay(session, jobs["A"], [(0, S.SAVED), (1, S.APPLIED)])
+        for offset in range(30):
+            await update_application(
+                session, application, ApplicationPatch(note=f"Note {offset}"), now=day(5 + offset)
+            )
+        await session.commit()
+    returned: list[int] = []
+    execute = AsyncSession.execute
+
+    async def counting_execute(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        frozen = (await execute(self, *args, **kwargs)).freeze()
+        returned.append(len(frozen().all()))
+        return frozen()
+
+    monkeypatch.setattr(AsyncSession, "execute", counting_execute)
+
+    report = await report_for(factory, as_of=day(2))
+
+    assert report.summary.applied == 1
+    # Two events were recorded by day 2; the thirty notes after it are not read.
+    assert returned == [2]
+
+
+async def test_a_history_without_a_tracked_start_begins_at_its_first_from_stage(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        imported = Application(
+            job_id=jobs["A"],
+            stage="interview",
+            stage_changed_at=day(3),
+            created_at=day(0),
+            updated_at=day(3),
+        )
+        session.add(imported)
+        await session.flush()
+        # Out-of-band timeline without a tracked event; sequence and time disagree.
+        session.add_all(
+            [
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=1,
+                    event_type="note_added",
+                    note="Imported",
+                    created_at=day(2),
+                ),
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=2,
+                    event_type="stage_changed",
+                    from_stage="saved",
+                    to_stage="applied",
+                    created_at=day(1),
+                ),
+                ApplicationEvent(
+                    application_id=imported.id,
+                    sequence=3,
+                    event_type="stage_changed",
+                    from_stage="applied",
+                    to_stage="interview",
+                    created_at=day(3),
+                ),
+            ]
+        )
+        await session.commit()
+
+    early = await report_for(factory, as_of=day(1.5))
+    late = await report_for(factory, as_of=day(4))
+
+    # Nothing is replayed on day 1.5: it was still in the stage its first move left.
+    assert early.outcomes.in_progress == {"saved": 1, "applied": 0, "interview": 0}
+    assert [step.reached for step in early.funnel] == [1, 0, 0, 0, 0]
+    # Later it was saved from day 0, applied on day 1 and interviewed on day 3.
+    assert late.time_in_stage[0].closed.median_days == 1.0
+    assert late.response.days_to_first_response.median_days == 2.0

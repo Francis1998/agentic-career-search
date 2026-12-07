@@ -100,6 +100,12 @@ def rfc3339(value: datetime) -> str:
     return as_utc(value).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def rfc3339_exact(value: datetime) -> str:
+    """Format a datetime as RFC 3339 UTC, keeping fractional seconds when it has them."""
+
+    return as_utc(value).isoformat().replace("+00:00", "Z")
+
+
 def _raw_text(job: Job, *path: str) -> str:
     """Read a nested string from ``job.raw`` (empty string when missing)."""
 

@@ -10,8 +10,8 @@ through the application tracker (the service behind ``POST /applications`` and
 ``PATCH /applications/{id}``) with timestamps over the last ten weeks, so
 ``GET /applications/analytics`` has a real stage history to analyse. Stated pay goes
 through the extractor discovery uses. The script only seeds an empty database: it
-refuses one that already holds applications, jobs, runs or source configs, so demo
-data never mixes into real results.
+refuses one that holds rows in any table (applications, jobs, runs, sources, schedules,
+contacts, interviews ...), so demo data never mixes into real results.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from autoapply_agent.core.config import settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.base import Base
-from autoapply_agent.db.models import Application, Job, Run, RunStatus, SourceConfig
+from autoapply_agent.db.models import Job, Run, RunStatus, SourceConfig
 from autoapply_agent.db.session import create_engine, create_session_factory
 from autoapply_agent.services.application_stages import ApplicationStage
 from autoapply_agent.services.application_tracker import (
@@ -96,7 +96,7 @@ async def seed_analytics_demo() -> int:
         The number of applications tracked.
 
     Raises:
-        SystemExit: If the database already holds applications, jobs, runs or sources.
+        SystemExit: If any table of the database already holds rows.
     """
 
     engine = create_engine(settings.database_url)
@@ -104,10 +104,12 @@ async def seed_analytics_demo() -> int:
         await connection.run_sync(Base.metadata.create_all)
     now = utc_now()
     async with create_session_factory(engine)() as session:
-        for model in (Application, Job, Run, SourceConfig):
-            if await session.scalar(select(func.count()).select_from(model)):
+        # Every table, not only the tracker's: a schedule without source ids, for example,
+        # would start running the enabled demo sources.
+        for table in Base.metadata.sorted_tables:
+            if await session.scalar(select(func.count()).select_from(table)):
                 raise SystemExit(
-                    f"this database already holds {model.__tablename__}; demo data would mix "
+                    f"this database already holds {table.name}; demo data would mix "
                     "into your results, so seed an empty one"
                 )
         sources = [

@@ -146,6 +146,7 @@ async def test_as_of_and_applied_bounds_are_echoed_exactly(server: CareerSearchM
         2026, 1, 1, 0, 0, 0, 250_000, tzinfo=UTC
     )
     assert validate(structured, TOOLS_BY_NAME[TOOL].output_schema, "out") == []
+    assert result["content"][0]["text"].startswith("As of 2030-01-01T12:00:00.900000Z:")
 
 
 @pytest.mark.parametrize(
