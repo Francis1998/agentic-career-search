@@ -222,8 +222,11 @@ body.
 
 Oldest first. Each event: `id`, `application_id`, `sequence` (1, 2, 3... per
 application, unique), `event_type` (`tracked`, `stage_changed`, `updated`, `note_added`,
-`archived`, `unarchived`), `from_stage`, `to_stage`, `note`, `changes`, `created_at`.
-Events are never edited or deleted by the API.
+`archived`, `unarchived`, and the `interview_scheduled`, `interview_updated`,
+`interview_deleted`, `contact_linked`, `contact_updated` and `contact_unlinked` events of
+the [interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md#timeline-events)),
+`from_stage`, `to_stage`, `note`, `changes`, `created_at`. Events are never edited or
+deleted by the API.
 
 ### `POST /applications/{id}/archive` and `/unarchive`
 
@@ -338,6 +341,10 @@ with a leading `'` in the CSV so a spreadsheet never evaluates it.
   [APPLICATION_STAGE_TRACKER_GUIDE.md](APPLICATION_STAGE_TRACKER_GUIDE.md)) keeps working
   for in-process agent loops and enforces the same transitions.
 - **Assistants**: the MCP tools read the same queries as `GET /applications`.
+- **Interviews and contacts**: record interview rounds (with an iCalendar feed) and the
+  recruiters, hiring managers and referrers of each card; see
+  [INTERVIEWS_AND_CONTACTS_GUIDE.md](INTERVIEWS_AND_CONTACTS_GUIDE.md). Scheduling an
+  interview suggests a stage move but never makes it.
 
 ## Safety and privacy
 
@@ -392,6 +399,8 @@ to.
 - Tracks captured jobs only; manual cards for jobs found elsewhere are a possible follow-up.
 - No reminders are pushed (email or notifications); use the calendar feed or
   `follow_up=due`.
-- No contacts, documents or interview rounds per card yet (JobSync and Huntr offer them).
+- Contacts and interview rounds per card are covered by the
+  [interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md); documents
+  (resumes, cover letters) per card are not supported yet.
 - Optional LLM summaries of a timeline (for example with GPT-6.2 Sol, Claude Opus 5.5 or
   Gemini 4 Neon) are not part of this feature; stage moves stay deterministic.
