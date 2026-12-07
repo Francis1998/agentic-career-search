@@ -2,6 +2,11 @@
 
 Configuration is environment-variable driven via `pydantic-settings`.
 
+For a key-free run, [replay the offline shortlist](docs/guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist).
+It uses a fresh SQLite file, enables the worker, caps its one local board at three
+postings and disables schedules, enrichment and alerts explicitly. You don't need to
+copy or edit `.env.example` for the demo.
+
 | Variable | Default | Description |
 |---|---|---|
 | `APP_NAME` | `Agentic Career Search` | Service display name |
@@ -28,7 +33,7 @@ Configuration is environment-variable driven via `pydantic-settings`.
 | `OPENAI_MODEL` | `gpt-6-luna` | GPT model name; OpenAI's newest are `gpt-6.2-sol` (everyday work) and `gpt-6.2-astra` (hardest tasks) |
 | `OPENAI_REASONING_EFFORT` | `none` | `reasoning_effort` (`none`, `low`…`max`); `temperature` is only sent with `none`; empty omits both. `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason: they get `low` instead of `none` or `minimal` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
-| `PRIORITY_ALERT_WEBHOOK_ENABLED` | `false` | POST alerts when `priority_tier` is `high` |
+| `PRIORITY_ALERT_WEBHOOK_ENABLED` | `false` | Allow the [webhook helper](docs/guides/PRIORITY_ALERT_WEBHOOK_GUIDE.md) to POST high-tier alerts when explicitly called; the worker does not call it |
 | `PRIORITY_ALERT_WEBHOOK_URL` | _empty_ | Slack/Discord/custom webhook URL |
 | `PRIORITY_ALERT_WEBHOOK_TIMEOUT_SECONDS` | `5.0` | Webhook HTTP timeout (fail-soft) |
 
@@ -175,7 +180,12 @@ Client configuration examples: [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP
 - For production-like deployments, use a managed DB and external worker process.
 - `DATABASE_URL` can point to a file path for easy portability.
 - Keep `HTTP_USER_AGENT` explicit and consistent across environments for easier request attribution.
-- When LLM enrichment is enabled, provider failures degrade gracefully to deterministic-only output.
+- `LLM_PROVIDER` selects one summary adapter; there is no multi-provider voting or failover.
+  A missing key, HTTP error or unusable reply leaves the deterministic score and plan
+  intact, without `raw.llm_enrichment` or an `agent.llm_enrichment` event. The
+  [request-shape tests](tests/unit/test_llm_enrichment.py) and
+  [response-error tests](tests/unit/test_llm_enrichment_malformed.py) use doubles, not
+  provider accounts; model availability and pricing are not checked by the demo or CI.
 - Current models reason before answering and count those tokens against the output cap,
   so each call allows 1,024 output tokens at low effort. Gemini 4 requests are the
   exception: Google advises keeping their default output limit and lowering

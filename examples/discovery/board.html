@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sample Works — synthetic openings</title>
+<h1>Three fictional postings for the offline discovery demo</h1>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "JobPosting",
+      "title": "Payroll Analyst (Excel)",
+      "hiringOrganization": {"@type": "Organization", "name": "Sample Works"},
+      "jobLocation": {"@type": "Place", "address": "On-site"},
+      "url": {"@id": "https://careers.example/jobs/payroll"}
+    },
+    {
+      "@type": "JobPosting",
+      "title": "Platform Engineer (Kubernetes)",
+      "hiringOrganization": {"@type": "Organization", "name": "Sample Works"},
+      "jobLocationType": "TELECOMMUTE",
+      "url": ["https://careers.example/jobs/platform"]
+    },
+    {
+      "@type": "JobPosting",
+      "title": "Python Backend Engineer",
+      "hiringOrganization": {"@type": "Organization", "name": "Sample Works"},
+      "jobLocationType": "TELECOMMUTE",
+      "url": [{"@id": "https://careers.example/jobs/python-api"}]
+    }
+  ]
+}
+</script>
+</html>

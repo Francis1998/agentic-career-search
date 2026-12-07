@@ -4,7 +4,22 @@
 
 - Python `3.11+`
 - `uv` installed
-- Network access to public career pages
+- Network access to install dependencies; public career pages only for the live-board path
+
+## First run: discover and rank offline
+
+From the repository root, no `.env` or running server required:
+
+```bash
+uv sync --extra dev --frozen
+uv run --offline --frozen python scripts/demo_discovery.py
+```
+
+The worker reads a synthetic board on loopback. Expect **three** ranked jobs, not
+just `status: completed`: the query ranks Python Backend Engineer first, while
+the sample skills rank Platform Engineer (Kubernetes) first. The script prints the
+paths to the database and `trace.json`. [Inspect the run and both rankings](docs/guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist).
+Continue below only if you want to run your own API and sources.
 
 ## 1) Install
 
@@ -150,7 +165,8 @@ LLM_PROVIDER=gemini   # or kimi / claude / gpt
 GEMINI_API_KEY=your_key_here
 ```
 
-When enabled, run events include `agent.llm_enrichment`, and job payloads contain `llm_enrichment`.
+Only a usable provider reply creates an `agent.llm_enrichment` event and
+`raw.llm_enrichment` on the job. No key is needed for scoring, matching or plan steps.
 
 ## 8) Optional: ask your AI assistant (MCP)
 

@@ -7,6 +7,10 @@ New advisor, use-case and demo entries belong in this file, not in the README (s
 
 ## Demo Gallery
 
+**Start with a shortlist you can reproduce:** [discover three synthetic postings, rank
+them by query and by skill coverage, then inspect the eight stored events](guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist).
+Unlike a prefilled dashboard, this demo queues a new discovery run; no live boards or keys.
+
 ![Core Agent Loop](../assets/demo/agentic-career-search-demo.gif)
 
 ![Job Search, Export & Atom Feed](../assets/demo/job-search-export-feed.gif)

@@ -9,7 +9,7 @@ flowchart TD
     QUEUE --> WORKER[InProcessWorker]
     WORKER --> ADAPTERS[Greenhouse/Lever/JSON-LD adapters]
     ADAPTERS --> ENGINE[AgentDecisionEngine]
-    ENGINE --> LLM[LLMEnrichmentService]
+    WORKER -. optional summary after scoring .-> LLM[LLMEnrichmentService]
     ENGINE --> STORE[RunEvent + Job persistence]
     LLM --> STORE
     STORE --> API
@@ -30,7 +30,7 @@ flowchart TD
 - **MCP Server** (`autoapply_agent.mcp`, console script `career-search-mcp`): read-only, stdlib-only Model Context Protocol server over stdio (2026-07-28 stateless + 2025-11-25/2025-06-18 handshake). Its eleven tools reuse `job_search`, `DeterministicScoringService.breakdown()`, `priority_tier_for_score()`, `read_queries`, `resume_match`, `application_tracker` and `schedules`; SQLite connections run `PRAGMA query_only`. See [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP_SERVER_GUIDE.md).
 - **Read queries** (`autoapply_agent.services.read_queries`): run, run-event and source-config listings shared by the HTTP routes and the MCP server.
 - **Worker** (`autoapply_agent.services.worker`): in-process async polling loop that claims queued runs.
-- **Adapters** (`autoapply_agent.adapters`): Greenhouse and Lever HTML parsers plus a vendor-neutral `schema.org/JobPosting` JSON-LD parser (`jsonld`).
+- **Adapters** (`autoapply_agent.adapters`): [119 source types](docs/SUPPORTED_SOURCES.md) registered in `main.create_app`, including HTML parsers, public board APIs and the vendor-neutral `schema.org/JobPosting` parser (`jsonld`).
 - **Agent Decision Engine** (`autoapply_agent.services.agent_decision`): deterministic scoring + rationale + priority + planning synthesis.
 - **LLM Enrichment Service** (`autoapply_agent.services.llm_enrichment`): optional Gemini/Kimi/Claude/GPT summary augmentation for decision traces. Requests are shaped per model family (reasoning effort or thinking level, output cap, and sampling parameters only where the provider accepts them; see [CONFIGURATION.md](CONFIGURATION.md)), and provider failures fall back to deterministic-only output.
 - **Domain Services** (`autoapply_agent.services.scoring`, `planning`): deterministic policy primitives used by the decision engine.
@@ -43,6 +43,11 @@ The system follows an explicit Observe -> Decide -> Act loop:
 1. **Observe:** source adapters fetch and parse public posting pages.
 2. **Decide:** decision engine computes score, priority tier, matched terms, and rationale.
 3. **Act:** worker optionally consumes provider LLM output, then persists job + decision trace (plus any pay range the adapter captured, which is informational and not part of the decision) and emits timeline events for API consumers.
+
+Replay this loop with the [offline three-job board](docs/guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist).
+`score` and `plan_steps` are job fields; `raw.agent_decision` holds `priority_tier`,
+`matched_query_terms` and `rationale`. The plan is text for the reviewer; there is
+no plan executor. Join each job to its `agent.decision` event by run ID and posting URL.
 
 ## Run Lifecycle
 
@@ -98,7 +103,7 @@ Every decision plans `next_run_at` as the first fire after the tick (no catch-up
   while the cancel request waited for the database (the run keeps its final status)
 - `source.started`, `source.completed`, `source.failed`, `source.unsupported`
 - `agent.decision` with score, priority tier, and matched terms
-- `agent.llm_enrichment` with provider/model metadata when LLM integration is enabled
+- `agent.llm_enrichment` with provider/model metadata only when enrichment returned a usable summary; merely enabling a provider emits no such event
 
 ## Migrations
 

@@ -1,13 +1,74 @@
 # Portfolio walkthrough: one job search, end to end
 
-This walkthrough follows one realistic search from an empty database to a triaged
-shortlist, an alert feed and a duplicate-free re-run. Every command below was run for
-real on 2026-11-07 against two public boards, GitLab (Greenhouse) and Palantir (Lever).
-The complete, unedited session is in
-[`PORTFOLIO_WALKTHROUGH_TRANSCRIPT.txt`](PORTFOLIO_WALKTHROUGH_TRANSCRIPT.txt). Postings
-change daily, so your titles and counts will differ.
+Start with the offline case for repeatable results. The [live-board case](#the-scenario)
+then takes a real search from an empty database to a triaged shortlist, an Atom feed
+and a duplicate-free re-run.
+
+## Replay the offline shortlist
+
+Suppose you're reviewing a remote backend search but your strongest skills are on the
+platform side. Is the best keyword hit also the best skill match? Use three fictional
+roles in [one JSON-LD page](../../examples/discovery/board.html) and a one-sentence
+synthetic profile. From the repository root:
+
+```bash
+uv sync --extra dev --frozen
+OUT=.automation/shortlist-review
+uv run --offline --frozen python scripts/demo_discovery.py --output "$OUT"
+```
+
+`--output` must name a **new** directory; omit it for a fresh path on every run. This
+never seeds or reuses your normal database. The script drives the public FastAPI
+routes in-process and serves just the fixture directory on `127.0.0.1` for the
+adapter's real `GET /board.html`. No external board, `.example` posting link, JSON-LD
+context or provider is fetched. The fixture server and worker stop before the command exits.
+
+| Request | What to look for in `$OUT/trace.json` |
+|---|---|
+| `POST /source-configs`, then `POST /runs` scoped to that source ID | A `jsonld` source and a new run for `remote python backend engineer`; `queued.status` is `queued`. |
+| `GET /runs/{id}` and `GET /runs/{id}/events` | `run.status` is `completed`; event 2 is `run.started`. Three `agent.decision` events follow `source.started`, then `source.completed` reports `jobs_inserted: 3`; event 8 is `run.completed`. |
+| `GET /jobs?run_id={id}&sort=score` | `jobs[0]` is **Python Backend Engineer** (0.8739, high). It matches `backend`, `engineer`, `python`, `remote` in title/company/location. The URL hash breaks ties; it isn't evidence of fit. |
+| `POST /jobs/match` with the same run ID and `Python, Kubernetes and platform engineering.` | `match.jobs[0]` is **Platform Engineer (Kubernetes)** (1.0; both title skills covered). The backend role scores 0.5: Python matched, backend development missing. These are coverage scores, not hiring probabilities. |
+
+Check the evidence rather than trusting the summary (`jq` is optional; `trace.json` is
+indented JSON you can open in an editor):
+
+```bash
+jq -c '.events[] | [.sequence, .event_type, .payload]' "$OUT/trace.json"
+jq '.jobs[0] | {url, score, decision: .raw.agent_decision, plan_steps}' "$OUT/trace.json"
+jq -r '.match.jobs[] | "\(.rank). \(.title): \(.explanation)"' "$OUT/trace.json"
+```
+
+In this fixture event 6 names `https://careers.example/jobs/python-api` and records a
+score of `0.8739`. Match that URL to the job's rationale and suggested next steps.
+`plan_steps` are stored text, not actions. No application, message, webhook or LLM
+request was sent. The run ID and timestamps vary; the job links and rankings do not.
+A `completed` run alone is not proof of discovery: a board can fail without failing the
+run. Check `source.failed` / `source.completed` and `jobs_inserted` in the event stream.
+
+Prefer `curl` or the interactive API? Serve the captured SQLite file **without**
+starting discovery or schedules, then follow the run ID from the trace:
+
+```bash
+DATABASE_URL="sqlite+aiosqlite:///$PWD/$OUT/discovery.db" ENABLE_WORKER=false ENABLE_SCHEDULER=false \
+  uv run --offline --frozen uvicorn autoapply_agent.main:app --host 127.0.0.1 --port 8000
+# In another terminal at the repo root:
+RUN=$(jq -r '.run.id' .automation/shortlist-review/trace.json)
+curl -fsS "http://127.0.0.1:8000/runs/$RUN/events" | jq -c '.[] | [.sequence, .event_type]'
+curl -fsS "http://127.0.0.1:8000/jobs?run_id=$RUN&sort=score" | jq -c '.[] | [.title, .score]'
+```
+
+Stop that server with Ctrl-C. The fixture source's ephemeral loopback URL is no longer
+served; rerun the demo in a fresh directory to discover it again. For other lenses on
+these records, see [resume matching](RESUME_JOB_MATCH_GUIDE.md) and the
+[read-only MCP tools](MCP_SERVER_GUIDE.md).
 
 ## The scenario
+
+The live-board session below was recorded on 2026-11-07 against GitLab (Greenhouse)
+and Palantir (Lever). The complete, unedited session is in
+[`PORTFOLIO_WALKTHROUGH_TRANSCRIPT.txt`](PORTFOLIO_WALKTHROUGH_TRANSCRIPT.txt). Postings
+change daily, so your titles and counts will differ.
 
 Maya is a backend engineer looking for **remote Python/backend roles**. She wants:
 
@@ -17,7 +78,7 @@ Maya is a backend engineer looking for **remote Python/backend roles**. She want
 4. no duplicates when she re-runs the search every day.
 
 Tools used: `uv`, `curl`, `jq`, `xmllint` and `python3`. No API keys are needed;
-LLM enrichment is optional (step 11).
+LLM enrichment is optional (step 12).
 
 ## 1. Start the service
 

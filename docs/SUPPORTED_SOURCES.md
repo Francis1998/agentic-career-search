@@ -142,6 +142,16 @@ a bespoke scraper. It understands bare objects, arrays, `@graph`/`ItemList`
 containers, `TELECOMMUTE` remote roles, and `PropertyValue` identifiers, and it
 skips malformed blocks instead of failing the whole page.
 
+The posting `url` can be text, an IRI reference (`{"@id": "/jobs/42"}`), or an array
+of these. Relative links resolve against the board page; the first usable HTTP(S) link
+identifies the posting. Absolute and scheme-relative (`//host/path`) links must supply
+their own host. A malformed authority or port is skipped without a network probe:
+`["//", "https://jobs.example:bad/old", "/jobs/one"]` selects `/jobs/one`. Without a
+usable link, the board URL is the fallback, so the worker's per-run URL deduplication
+can keep only one job at that address. The
+[offline walkthrough](guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist)
+shows three differently wrapped links producing three jobs and three decisions.
+
 Remote roles follow [Google's work-from-home markup](https://developers.google.com/search/docs/appearance/structured-data/job-posting#remote-jobs):
 a posting with `jobLocationType: TELECOMMUTE` (text or list, any case) or the older
 `jobLocation.additionalProperty` `TELECOMMUTE` flag is remote even when it also lists
