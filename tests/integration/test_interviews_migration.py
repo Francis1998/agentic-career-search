@@ -324,3 +324,86 @@ def test_interviewer_only_contact_ids_stay_unique_after_a_new_upgrade(tmp_path: 
             assert contact.id == 5
     finally:
         engine.dispose()
+
+
+def _seed_unreferenced_rows(database_url: str) -> None:
+    """Three contacts and two interviews that no timeline event mentions."""
+
+    engine = create_sync_engine(database_url)
+    with Session(engine) as session, session.begin():
+        session.add(Run(id="run-a", status="completed"))
+        session.add(
+            Job(
+                run_id="run-a",
+                title="Engineer",
+                url="https://example.com/1",
+                score=0.5,
+                plan_steps=[],
+            )
+        )
+        session.flush()
+        session.add(Application(job_id=1, stage="interview"))
+        session.flush()
+        session.add_all(Contact(name=name) for name in ("Sam Lee", "Ana Ruiz", "Zoe Park"))
+        session.add_all(
+            Interview(
+                application_id=1,
+                round=1,
+                kind="phone",
+                starts_at=datetime(2026, 12, day, 17, 0, tzinfo=UTC),
+                timezone="UTC",
+                duration_minutes=30,
+            )
+            for day in (1, 2)
+        )
+    engine.dispose()
+
+
+def _next_ids(database_url: str) -> tuple[int, int]:
+    """Ids the next contact and interview receive."""
+
+    engine = create_sync_engine(database_url)
+    try:
+        with Session(engine) as session, session.begin():
+            contact = Contact(name="Kim Ito")
+            interview = Interview(
+                application_id=1,
+                round=2,
+                kind="onsite",
+                starts_at=datetime(2026, 12, 9, 17, 0, tzinfo=UTC),
+                timezone="UTC",
+                duration_minutes=60,
+            )
+            session.add_all([contact, interview])
+            session.flush()
+            return contact.id, interview.id
+    finally:
+        engine.dispose()
+
+
+def test_ids_without_timeline_events_stay_unique_after_a_new_upgrade(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+    _seed_unreferenced_rows(database_url)
+
+    command.downgrade(config, PREVIOUS_HEAD)
+    command.upgrade(config, "head")
+
+    assert _next_ids(database_url) == (4, 3)
+
+
+def test_ids_stay_unique_when_app_startup_recreates_the_tables_after_a_downgrade(
+    tmp_path: Path,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+    _seed_unreferenced_rows(database_url)
+    command.downgrade(config, PREVIOUS_HEAD)
+
+    engine = create_sync_engine(database_url)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+
+    assert _next_ids(database_url) == (4, 3)

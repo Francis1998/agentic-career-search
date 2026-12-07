@@ -204,14 +204,55 @@ def _restore_id_watermarks() -> None:
             bind.execute(sequence.update().where(sequence.c.name == table).values(seq=value))
 
 
+_AUTOINCREMENT_TABLES = ("contacts", "interviews")
+
+
+def _id_high_water_marks() -> dict[str, int]:
+    """The highest id each AUTOINCREMENT table has handed out (SQLite only)."""
+
+    bind = op.get_bind()
+    if bind.dialect.name != "sqlite":
+        return {}
+    sequence = sa.table("sqlite_sequence", sa.column("name", sa.Text()), sa.column("seq"))
+    marks: dict[str, int] = {}
+    for name in _AUTOINCREMENT_TABLES:
+        if not sa.inspect(bind).has_table(name):
+            continue
+        rows = sa.table(name, sa.column("id", sa.Integer()))
+        counter = bind.execute(
+            sa.select(sequence.c.seq).where(sequence.c.name == name)
+        ).scalar_one_or_none()
+        highest = bind.execute(sa.select(sa.func.max(rows.c.id))).scalar_one_or_none()
+        marks[name] = max(int(counter or 0), int(highest or 0))
+    return marks
+
+
+def _keep_id_high_water_marks(marks: dict[str, int]) -> None:
+    """Write the marks back to ``sqlite_sequence`` after the tables are dropped.
+
+    ``DROP TABLE`` deletes a table's ``sqlite_sequence`` row; a row written back survives,
+    and SQLite continues from it when the table is created again, by a later upgrade or by
+    app startup's ``create_all``.
+    """
+
+    sequence = sa.table("sqlite_sequence", sa.column("name", sa.Text()), sa.column("seq"))
+    for table, mark in marks.items():
+        if mark > 0:
+            op.execute(sequence.delete().where(sequence.c.name == table))
+            op.execute(sequence.insert().values(name=table, seq=mark))
+
+
 def downgrade() -> None:
     """Drop the interview and contact tables (their data is lost; applications stay).
 
     The timeline is kept: this revision's ``interview_*`` / ``contact_*`` events become
     ``note_added`` events whose ``note`` is the original type (their ``changes`` are
-    unchanged), a form the previous code can read.
+    unchanged), a form the previous code can read. On SQLite the id counters of
+    ``contacts`` and ``interviews`` are kept, so ids are never reused if the tables come
+    back.
     """
 
+    marks = _id_high_water_marks()
     events = sa.table(
         "application_events",
         sa.column("event_type", sa.String(length=32)),
@@ -237,3 +278,4 @@ def downgrade() -> None:
     op.drop_table("application_contacts", if_exists=True)
     op.drop_index("ix_contacts_name", table_name="contacts", if_exists=True)
     op.drop_table("contacts", if_exists=True)
+    _keep_id_high_water_marks(marks)

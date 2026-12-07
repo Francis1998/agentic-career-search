@@ -133,8 +133,13 @@ def tag_list(values: list[str] | None) -> list[str] | None:
 
 
 def zone_name(value: str) -> str:
-    """Accept IANA time zone names only (``America/Los_Angeles``, ``UTC`` ...)."""
+    """Accept IANA time zone names only (``America/Los_Angeles``, ``UTC`` ...).
 
+    ``UTC`` is accepted without consulting the time zone database.
+    """
+
+    if value == "UTC":
+        return value
     try:
         load_zone(value)
     except CronError as exc:

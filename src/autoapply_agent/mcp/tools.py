@@ -32,9 +32,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from pydantic_core import PydanticCustomError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -114,6 +113,7 @@ from autoapply_agent.services.interviews import (
     InterviewRecord,
     InterviewWhen,
     list_interviews,
+    zone_named,
 )
 from autoapply_agent.services.job_export import job_pay, rfc3339, safe_http_url
 from autoapply_agent.services.job_search import (
@@ -1277,11 +1277,11 @@ def _window_text(start: str | None, end: str | None) -> str:
     return f"before {end}" if end else "any time"
 
 
-def _tool_zone(arguments: dict[str, Any]) -> ZoneInfo:
+def _tool_zone(arguments: dict[str, Any]) -> tzinfo:
     """The ``timezone`` argument as a zone (the message never echoes the argument)."""
 
     try:
-        return load_zone(arguments.get("timezone", "UTC"))
+        return zone_named(arguments.get("timezone", "UTC"))
     except CronError:
         raise ToolError(
             "timezone must be an IANA time zone name such as America/Los_Angeles or UTC."
@@ -1318,7 +1318,7 @@ async def _list_interviews(session: AsyncSession, arguments: dict[str, Any]) -> 
         "limit": limit,
         "next_offset": _next_offset(offset, len(records), page.total),
         "when": filters.when.value,
-        "timezone": zone.key,
+        "timezone": str(zone),
         "window_start": _timestamp(page.window_start),
         "window_end": _timestamp(page.window_end),
         "interviews": records,

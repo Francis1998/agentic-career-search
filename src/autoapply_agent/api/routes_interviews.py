@@ -35,7 +35,7 @@ from autoapply_agent.db.models import (
     InterviewStatus,
 )
 from autoapply_agent.schemas.interviews import InterviewCreate, InterviewRead, InterviewUpdate
-from autoapply_agent.services.cron import CronError, load_zone
+from autoapply_agent.services.cron import CronError
 from autoapply_agent.services.interview_export import (
     render_interview_calendar,
     render_interviews_csv,
@@ -57,6 +57,7 @@ from autoapply_agent.services.interviews import (
     list_interviews,
     schedule_interview,
     update_interview,
+    zone_named,
 )
 from autoapply_agent.services.job_export import rfc3339
 
@@ -129,7 +130,7 @@ class InterviewQuery:
         """The service filters for ``when`` (``422`` for an unknown time zone)."""
 
         try:
-            zone = load_zone(self.timezone)
+            zone = zone_named(self.timezone)
         except CronError as exc:
             invalid(("query", "timezone"), "timezone_invalid", str(exc), self.timezone)
         return InterviewFilters(

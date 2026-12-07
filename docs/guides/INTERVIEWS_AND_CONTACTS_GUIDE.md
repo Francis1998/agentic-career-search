@@ -294,7 +294,7 @@ the interview's zone. Changes other than `notes` bump `sequence` and record one
 
 Interview object: `id`, `application_id`, `round`, `kind`, `title`, `status`,
 `outcome`, `starts_at`, `ends_at` (UTC), `timezone`, `local_start`, `local_end`
-(wall-clock time with offset, minute precision), `duration_minutes`, `location`,
+(wall-clock time with offset; minutes, or seconds when the start has them), `duration_minutes`, `location`,
 `meeting_url`, `notes`, `interviewer_contact_ids`, `interviewers` (`id`, `name`, `title`,
 `company`), `sequence`, `created_at`, `updated_at`, `application` (`id`, `stage`,
 `archived`, `job_id`, `job_title`, `company`, `job_url`) and `stage_suggestion`
@@ -444,9 +444,10 @@ $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
   previous version can still read every timeline. The migration is idempotent, so a
   database created by app startup and stamped at the baseline upgrades cleanly.
 - `contacts` and `interviews` use SQLite `AUTOINCREMENT`: the id of a deleted interview
-  (its calendar UID) or contact (a timeline reference) is never reused, even after a
-  downgrade and a new upgrade (the upgrade seeds the counters from the ids the kept
-  timeline events mention).
+  (its calendar UID) or contact (a saved link or timeline reference) is never reused, even
+  after a downgrade: the downgrade keeps both id counters in `sqlite_sequence`, so the
+  tables continue from them when a new upgrade or app startup creates them again (the
+  upgrade also checks the ids the kept timeline events mention).
 
 ## How it fits with the rest of the project
 
@@ -496,6 +497,7 @@ $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
 | An interview is missing from `GET /interviews` | `when=upcoming` shows future `scheduled` / `rescheduled` rounds only; use `when=all`. Archived applications need `include_archived=true`. |
 | The calendar shows a cancelled round | It is marked `STATUS:CANCELLED`; most apps hide or strike it through. Delete the interview if it was a mistake. |
 | `no such table: interviews` | An old database: run `alembic upgrade head`. |
+| `422 timezone_invalid` for every zone but `UTC` | The machine has no IANA time zone database (Windows, minimal containers): install the `tzdata` Python package or the OS time zone data. `UTC` works without it, and the API and MCP server start either way. |
 
 ## FAQ
 
