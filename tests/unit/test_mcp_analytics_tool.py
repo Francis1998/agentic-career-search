@@ -146,3 +146,19 @@ async def test_as_of_and_applied_bounds_are_echoed_exactly(server: CareerSearchM
         2026, 1, 1, 0, 0, 0, 250_000, tzinfo=UTC
     )
     assert validate(structured, TOOLS_BY_NAME[TOOL].output_schema, "out") == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "name"),
+    [
+        (TOOL, "as_of"),
+        (TOOL, "applied_after"),
+        (TOOL, "applied_before"),
+        ("list_applications", "applied_after"),
+        ("list_applications", "applied_before"),
+    ],
+)
+def test_date_arguments_do_not_claim_the_strict_date_time_format(tool: str, name: str) -> None:
+    # They accept dates and naive date-times such as 2026-11-02, which a client enforcing
+    # JSON Schema's RFC 3339 "date-time" format would reject before calling the tool.
+    assert "format" not in TOOLS_BY_NAME[tool].input_schema["properties"][name]
