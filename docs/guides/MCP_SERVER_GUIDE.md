@@ -67,10 +67,12 @@ LLM inside the server, and nothing written back.
 | `application_analytics` | Job-search analytics from the tracked stage history (`GET /applications/analytics`): funnel, conversion, response / interview / offer rates with n, Wilson 95 % intervals and small-sample flags, days to first response, time in stage, outcomes, breakdowns by source / company / score band / remote / stated pay, weekly cohorts, stale applications and caveats | `services/application_analytics.py` (`GET /applications/analytics`) |
 | `list_applications` | The user's tracked applications with the `GET /applications` filters (stage, company, q, source, applied date range, overdue/due follow-ups, archived), sort and paging (`limit` ≤ 50), per-stage board counts and follow-up counts; notes as a 280-character preview | `services/application_tracker.py` (`GET /applications`) |
 | `get_application` | One tracked application: stage, legal next stages, follow-up, full notes, job summary and its most recent timeline events (`event_limit` ≤ 200) | `services/application_tracker.py` (`GET /applications/{id}/events`) |
+| `list_interviews` | Interview rounds across tracked applications: `when=upcoming` (default; scheduled or rescheduled, soonest first) / `past` / `all`, an optional window of calendar `days` in an IANA `timezone`, `status` / `kind` / `outcome` / `application_id` / `contact_id` filters, paging (`limit` ≤ 50); UTC and local times, interviewers, a notes preview and the stage suggestion | `services/interviews.py` (`GET /interviews`) |
+| `list_contacts` | The contacts book (recruiters, hiring managers, interviewers, referrers) with `q`, `company`, `tag`, `application_id`, `relationship` filters, sort and paging; each contact's linked applications and interviews, a notes preview | `services/contacts.py` (`GET /contacts`) |
 | `list_schedules` | Recurring discovery schedules (interval or cron + time zone, query, sources, overlap policy, paused state and note, next planned fire, last run), soonest next fire first; `paused` / `kind` filters, paging (`limit` ≤ 50) | `services/schedules.py` (`GET /schedules`) |
 | `get_schedule` | One schedule with its last run's status, next five planned fires (UTC and local time) and its most recent history events with reasons (`history_limit` ≤ 200) | `services/schedules.py` (`GET /schedules/{id}/history`) |
 
-All twelve tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
+All fourteen tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, validate their arguments against the
 advertised `inputSchema`, return `structuredContent` that conforms to their `outputSchema`,
 and are listed in a deterministic (alphabetical) order. Write tools are **intentionally out
@@ -544,6 +546,35 @@ An unknown time zone, an unparsable date or `applied_before` not after `applied_
 an `invalid_arguments` tool error that does not echo the value. See the
 [application analytics guide](APPLICATION_ANALYTICS_GUIDE.md#mcp-tool).
 
+### `list_interviews` and `list_contacts`
+
+Read the interview rounds and contacts the user keeps with the HTTP API (`/interviews`,
+`/contacts`). `list_interviews` takes `when` (`upcoming` by default: starting now or
+later and still `scheduled` or `rescheduled`, soonest first; `past`: most recent first;
+`all`: earliest first), `days` (1-366 calendar days of `timezone`, today included),
+`timezone` (IANA, default `UTC`), `status` / `kind` / `outcome` arrays, `application_id`,
+`contact_id` (rounds that contact interviews on), `include_archived`, `limit` (default 10,
+max 50) and `offset`. It returns `window_start` / `window_end` and each interview's UTC
+and local start and end, duration, location and meeting link, interviewers, status,
+outcome, a 280-character notes preview, its application and job, and the
+`stage_suggestion` (a stage move only the user makes, over HTTP). `list_contacts` takes
+`q`, `company`, `tag`, `application_id`, `relationship`, `sort=name|updated|created`,
+`limit` and `offset`, and returns each contact's linked applications (relationship,
+stage, job) and `interview_ids`. An unknown `timezone` or a malformed `tag` is an
+`invalid_arguments` tool error that does not echo the argument. Neither tool can
+schedule, change, link or message anyone. See the
+[interviews and contacts guide](INTERVIEWS_AND_CONTACTS_GUIDE.md#mcp-tools).
+
+`list_interviews` text content (`when: "all"`) from the
+[recorded session](INTERVIEWS_AND_CONTACTS_DEMO_TRANSCRIPT.txt):
+
+```text
+3 interviews (any time); showing 1-3:
+#1 2026-12-09T10:00-08:00 America/Los_Angeles · technical round 1 (System design) · completed, advanced · Senior Python Engineer — Acme Robotics (application #1, interview) · with Priya Nair
+#2 2026-12-10T17:00+01:00 Europe/Berlin · phone round 1 · cancelled · Data Engineer — Hooli (application #2, applied) · with Jonas Weber
+#3 2026-12-15T09:30-08:00 America/Los_Angeles · onsite round 2 · scheduled · Senior Python Engineer — Acme Robotics (application #1, interview) · with Priya Nair, Sam Lee
+```
+
 ### `list_schedules` and `get_schedule`
 
 Read the recurring discovery schedules the user keeps with the HTTP API (`/schedules`):
@@ -613,9 +644,10 @@ get a response. Requests are handled one at a time; the server exits when stdin 
 
 ## Privacy, safety and the audit log
 
-**Read-only by design.** The twelve tools above are the whole surface: no tool queues or
-cancels runs, edits source configs, tracks or moves applications, creates, pauses or
-triggers schedules, or touches the network, and
+**Read-only by design.** The fourteen tools above are the whole surface: no tool queues or
+cancels runs, edits source configs, tracks or moves applications, schedules or changes
+interviews, adds, links or messages contacts, creates, pauses or triggers schedules, or
+touches the network, and
 `tools/call` for any other name is a `-32602` protocol error. Writes are intentionally out of
 scope for this release: starting a run makes the worker fetch third-party career pages,
 and cancelling runs or editing sources changes what you see later — decisions that stay with

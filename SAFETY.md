@@ -27,7 +27,8 @@
   in the schedule's append-only history.
 - The MCP server (`career-search-mcp`) is read-only: its tools search and explain stored
   jobs, runs and schedules but cannot start or cancel runs, create, pause or trigger
-  schedules, edit sources or apply; SQLite connections
+  schedules, schedule interviews, edit or message contacts, edit sources or apply; SQLite
+  connections
   run `PRAGMA query_only`, and logs/audit records never contain tool arguments or results.
 - Resume matching (`POST /jobs/match`, MCP `match_resume_to_jobs`) is bounded: request
   bodies are capped at 1 MiB while they stream in (`413`), `resume_text` at 50,000
@@ -78,6 +79,13 @@
   user's own history rather than causes; nothing is ranked, decided or sent on the strength
   of them. Notes are never included, and the CSV and Markdown renderings neutralize formulas
   and markup in captured text.
+- Interview rounds and contacts (`/interviews`, `/contacts`) are local records: nothing books
+  a meeting, sends an invitation or messages a contact, and scheduling an interview only
+  *suggests* a stage move (`stage_suggestion`) that the user makes. Contacts are personal
+  data about third parties: logs carry ids only, the interview calendar feed shows
+  interviewer names and titles but never notes, e-mail addresses or phone numbers, links
+  must be http(s) without embedded credentials, and the MCP tools `list_interviews` /
+  `list_contacts` are read-only. Keep the API on localhost or behind your own proxy.
 - Interview-prep briefs are assistive coaching content, not recruiter outreach or scheduling automation.
 - Equity vesting/cliff math is assistive triage only — never auto-accepts offers or writes broker orders.
 - Interview-round progress tracking is local pipeline state only; it never advances candidates or contacts employers.
