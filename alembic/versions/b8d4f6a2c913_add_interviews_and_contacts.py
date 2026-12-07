@@ -143,13 +143,28 @@ _EVENT_TYPES = (
 """Timeline event types this revision introduced."""
 
 
+def _ids(value: object) -> list[int]:
+    """Integer ids in an event value: an id, a list of ids, or ``{from, to}`` of either."""
+
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, list):
+        return [item for entry in value for item in _ids(entry)]
+    if isinstance(value, dict):
+        return _ids(value.get("from")) + _ids(value.get("to"))
+    return []
+
+
 def _restore_id_watermarks() -> None:
     """Keep the ids that existing timelines mention out of reach of new rows (SQLite).
 
     A downgrade drops these tables, and with them SQLite's ``AUTOINCREMENT`` counters, but
-    keeps their timeline events. Seeding ``sqlite_sequence`` with the highest
-    ``interview_id`` / ``contact_id`` those events mention means a later upgrade never
-    hands a new interview an old calendar UID or a new contact an id the timeline uses.
+    keeps their timeline events. Seeding ``sqlite_sequence`` with the highest interview
+    and contact ids those events mention (``interview_id``, ``contact_id`` and
+    ``interviewer_contact_ids``) means a later upgrade never hands a new interview an old
+    calendar UID or a new contact an id the timeline uses.
     """
 
     bind = op.get_bind()
@@ -161,7 +176,9 @@ def _restore_id_watermarks() -> None:
         sa.column("note", sa.Text()),
         sa.column("changes", sa.JSON()),
     )
-    keys = {"interviews": "interview_id", "contacts": "contact_id"}
+    # Where each table's ids appear in this revision's events: interviews by
+    # interview_id, contacts by contact_id and as interviewers (a list, or {from, to}).
+    keys = {"interviews": ("interview_id",), "contacts": ("contact_id", "interviewer_contact_ids")}
     highest = dict.fromkeys(keys, 0)
     rows = bind.execute(
         sa.select(events.c.changes).where(
@@ -171,10 +188,9 @@ def _restore_id_watermarks() -> None:
     for (changes,) in rows:
         if not isinstance(changes, dict):
             continue
-        for table, key in keys.items():
-            value = changes.get(key)
-            if isinstance(value, int) and not isinstance(value, bool):
-                highest[table] = max(highest[table], value)
+        for table, names in keys.items():
+            for name in names:
+                highest[table] = max(highest[table], *_ids(changes.get(name)), 0)
     sequence = sa.table("sqlite_sequence", sa.column("name", sa.Text()), sa.column("seq"))
     for table, value in highest.items():
         if value <= 0:
