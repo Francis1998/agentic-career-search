@@ -200,8 +200,9 @@ class Progress:
         furthest: Furthest forward stage reached (``saved`` when only ``rejected`` was).
         applied_on: When it was applied (``applied_at``, else when ``applied`` or a
             later stage was first recorded); None if it never reached ``applied``.
-        responded: Whether it moved on from ``applied`` (or started past it).
-        first_response_at: When it first moved out of a recorded ``applied`` visit.
+        responded: Whether a move out of an ``applied`` visit reached ``interview``,
+            ``offer``, ``accepted`` or ``rejected``, or it started past ``applied``.
+        first_response_at: When that first move out of an ``applied`` visit happened.
         rejected_from: For a rejected application, the stage it left (``unknown`` when
             it was tracked as rejected).
     """
@@ -411,13 +412,23 @@ def progress(history: TrackedHistory, as_of: datetime) -> Progress:
             # Tracked (or first recorded) past applied: a response with an unknown date.
             responded = True
         else:
+            # A response is a move out of an applied visit into a response stage: a
+            # rejection after moving back to saved did not answer the application.
             response = next(
-                (entry for entry in entries[start + 1 :] if entry.stage in RESPONSE_STAGES),
+                (
+                    entry
+                    for previous, entry in pairwise(entries[start:])
+                    if previous.stage is ApplicationStage.APPLIED and entry.stage in RESPONSE_STAGES
+                ),
                 None,
             )
             if response is not None:
                 responded = True
                 first_response_at = response.at
+            elif furthest is not ApplicationStage.APPLIED:
+                # Reached interview or later without leaving applied for it (out-of-band
+                # history): a response with an unknown date.
+                responded = True
     rejected_from: str | None = None
     if current is ApplicationStage.REJECTED:
         previous = entries[-2].stage if len(entries) > 1 else None
