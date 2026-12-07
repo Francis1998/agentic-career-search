@@ -1,0 +1,121 @@
+"""Alembic migration b8d4f6a2c913: interview and contact tables upgrade and downgrade."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine as create_sync_engine
+from sqlalchemy import inspect
+
+from alembic import command
+from autoapply_agent.db.base import Base
+from autoapply_agent.db.session import create_engine
+from tests.integration.test_applications_migration import _schema
+from tests.integration.test_jobs_schema_indexes import _alembic_config
+
+TABLES = {"contacts", "application_contacts", "interviews", "interview_interviewers"}
+REVISION = "b8d4f6a2c913"
+PREVIOUS_HEAD = "f5c8a2d71b39"
+
+
+def _diff(database_url: str) -> list[object]:
+    """Autogenerate differences between the database and the models for the new tables."""
+
+    engine = create_sync_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            diff = compare_metadata(MigrationContext.configure(connection), Base.metadata)
+    finally:
+        engine.dispose()
+    return [entry for entry in diff if any(table in str(entry) for table in TABLES)]
+
+
+def _constraints(database_url: str, table: str) -> set[str]:
+    """Index and unique-constraint names of ``table``."""
+
+    engine = create_sync_engine(database_url)
+    try:
+        inspector = inspect(engine)
+        return {str(item["name"]) for item in inspector.get_indexes(table)} | {
+            str(item["name"]) for item in inspector.get_unique_constraints(table)
+        }
+    finally:
+        engine.dispose()
+
+
+def test_the_migration_follows_run_schedules_with_a_single_head(tmp_path: Path) -> None:
+    script = ScriptDirectory.from_config(_alembic_config(f"sqlite:///{tmp_path / 'heads.db'}"))
+
+    assert len(script.get_heads()) == 1
+    revision = script.get_revision(REVISION)
+    assert revision is not None
+    assert revision.down_revision == PREVIOUS_HEAD
+
+
+def test_upgrade_creates_the_tables_matching_the_models(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+
+    command.upgrade(_alembic_config(database_url), "head")
+
+    schema = _schema(database_url)
+    assert TABLES <= set(schema)
+    assert {"name", "title", "company", "email", "phone", "profile_url", "notes", "tags"} <= (
+        schema["contacts"]
+    )
+    assert {"application_id", "contact_id", "relationship", "note"} <= schema[
+        "application_contacts"
+    ]
+    assert {
+        "application_id",
+        "round",
+        "kind",
+        "starts_at",
+        "timezone",
+        "duration_minutes",
+        "location",
+        "meeting_url",
+        "status",
+        "outcome",
+        "notes",
+        "sequence",
+    } <= schema["interviews"]
+    assert {"interview_id", "contact_id"} <= schema["interview_interviewers"]
+    assert "uq_application_contacts_application_contact" in _constraints(
+        database_url, "application_contacts"
+    )
+    assert {"ix_interviews_starts_at", "ix_interviews_application_id_starts_at"} <= (
+        _constraints(database_url, "interviews")
+    )
+    assert _diff(database_url) == []
+
+
+def test_downgrade_drops_only_the_new_tables_and_upgrade_is_repeatable(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+
+    command.downgrade(config, PREVIOUS_HEAD)
+    downgraded = _schema(database_url)
+    command.upgrade(config, "head")
+
+    assert not TABLES & set(downgraded)
+    assert {"applications", "application_events", "run_schedules", "jobs"} <= set(downgraded)
+    assert TABLES <= set(_schema(database_url))
+    assert _diff(database_url) == []
+
+
+async def test_app_created_database_upgrades_after_stamping_the_baseline(tmp_path: Path) -> None:
+    db_path = tmp_path / "app.db"
+    engine = create_engine(f"sqlite+aiosqlite:///{db_path}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    await engine.dispose()
+    config = _alembic_config(f"sqlite:///{db_path}")
+
+    command.stamp(config, "87de9ef55524")
+    command.upgrade(config, "head")
+
+    assert _diff(f"sqlite:///{db_path}") == []
