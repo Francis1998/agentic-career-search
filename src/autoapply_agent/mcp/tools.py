@@ -1142,14 +1142,15 @@ def _application_detail_summary(result: dict[str, Any]) -> str:
 
 
 def _analytics_record(structured: dict[str, Any]) -> dict[str, Any]:
-    """Second-precision RFC 3339 timestamps, like every other tool."""
+    """Second-precision RFC 3339 timestamps like every other tool, except the instants.
+
+    ``as_of`` and the applied-date bounds keep their fractional seconds (as in the HTTP
+    API), so sending them back replays exactly the same report.
+    """
 
     def second(value: str | None) -> str | None:
         return None if value is None else rfc3339(datetime.fromisoformat(value))
 
-    structured["as_of"] = second(structured["as_of"])
-    for name in ("applied_after", "applied_before"):
-        structured["filters"][name] = second(structured["filters"][name])
     for item in structured["stale"]["applications"]:
         for name in ("entered_stage_at", "last_activity_at", "applied_at"):
             item[name] = second(item[name])

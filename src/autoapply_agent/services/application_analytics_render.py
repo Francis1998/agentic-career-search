@@ -16,6 +16,7 @@ import csv
 import io
 import re
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 from autoapply_agent.schemas.application_analytics import (
     ApplicationAnalyticsRead,
@@ -41,6 +42,12 @@ _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
 _WHITESPACE = re.compile(r"\s+")
 
 _Row = list[str]
+
+
+def exact_instant(value: datetime) -> str:
+    """RFC 3339 UTC text that keeps fractional seconds, so an echoed ``as_of`` replays."""
+
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _number(value: str | float | None) -> str:
@@ -96,7 +103,7 @@ def _group_rows(dimension: str, group: BreakdownGroupRead) -> Iterator[_Row]:
 def analytics_csv_rows(report: ApplicationAnalyticsRead) -> Iterator[_Row]:
     """Flatten a report into rows matching :data:`ANALYTICS_CSV_COLUMNS`."""
 
-    yield _row("report", "", "", "as_of", rfc3339(report.as_of))
+    yield _row("report", "", "", "as_of", exact_instant(report.as_of))
     yield _row("report", "", "", "timezone", report.timezone)
     for name, value in report.filters.model_dump(mode="json").items():
         if isinstance(value, bool):

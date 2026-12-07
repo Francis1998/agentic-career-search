@@ -208,7 +208,7 @@ value per row, ready for a spreadsheet pivot table or a notebook:
 | `dimension` | `stage`, `week`, a breakdown dimension, `rejected_at` or the stale stage |
 | `group` | The stage, `from->to` pair, ISO week, group label or `#id title at company` |
 | `metric` | e.g. `reached`, `conversion_rate`, `first_response_median_days`, `interview_rate`, `furthest_offer`, `days_in_stage` |
-| `value` | The number (or text such as `as_of`) |
+| `value` | The number (or text such as `as_of`, kept to the microsecond so it replays the report) |
 | `numerator`, `denominator`, `ci_low`, `ci_high`, `small_sample` | Filled on rate rows only |
 
 From the demo:
@@ -247,8 +247,10 @@ actually lead to interviews?"* from your own history:
 - Arguments: the scope filters (`company`, `q`, `source`, `source_config_id`,
   `applied_after`, `applied_before`, `include_archived`) plus `as_of`, `timezone`,
   `stale_after_days`, `weeks`, `top` and `stale_limit`, with the HTTP limits.
-- `structuredContent` is the JSON report (closed output schema; timestamps are
-  second-precision RFC 3339), and the text content is a short summary.
+- `structuredContent` is the JSON report (closed output schema; the stale listing's
+  timestamps are second-precision RFC 3339, while `as_of` and the applied-date bounds keep
+  their fractional seconds so sending them back replays the same report), and the text
+  content is a short summary.
 - Invalid arguments come back as `isError` results that do not echo what was sent, e.g.
   `timezone must be an IANA time zone name such as America/Los_Angeles.`
 
