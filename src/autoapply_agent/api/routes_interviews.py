@@ -396,7 +396,9 @@ async def interview_calendar(
     """
 
     now = clock()
-    page = await list_interviews(session, query.filters(when), now=now, limit=limit)
+    page = await list_interviews(
+        session, query.filters(when), now=now, limit=limit, latest_first=True
+    )
     document = render_interview_calendar(
         page.items,
         calendar_name=f"{settings.app_name} interviews",

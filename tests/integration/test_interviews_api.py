@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -157,9 +158,13 @@ def test_scheduling_reads_a_naive_start_in_the_zone_and_records_the_timeline(
         "interview_id": created["id"],
         "round": 1,
         "kind": "technical",
+        "title": "System design",
         "starts_at": "2026-12-10T18:00:00Z",
         "timezone": LA,
+        "duration_minutes": 90,
+        "meeting_url": "https://meet.example.com/abc-defg",
         "status": "scheduled",
+        "outcome": "pending",
         "interviewer_contact_ids": [sam],
     }
 
@@ -779,8 +784,9 @@ def test_ids_of_deleted_interviews_are_never_reused(client: TestClient) -> None:
     application = track(client, ACME)
     schedule(client, application)
     deleted = schedule(client, application, starts_at="2026-12-11T10:00")
-    feed = client.get("/interviews/calendar.ics").text
-    deleted_uid = [line for line in unfold(feed).split("\r\n") if line.startswith("UID:")][-1]
+    link = f"http://testserver/interviews/{deleted['id']}"
+    deleted_uid = f"UID:{uuid.uuid5(uuid.NAMESPACE_URL, link)}@agentic-career-search"
+    assert deleted_uid in unfold(client.get("/interviews/calendar.ics").text)
     client.delete(f"/interviews/{deleted['id']}")
 
     replacement = schedule(client, application, starts_at="2026-12-12T10:00")

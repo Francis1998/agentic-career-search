@@ -393,6 +393,8 @@ async def link_contact(
             "name": contact.name,
             "relationship": relationship.value,
         }
+        if note is not None:
+            changes["note"] = note
         event_type = ApplicationEventType.CONTACT_LINKED
     else:
         changes = {"contact_id": contact.id, "name": contact.name}
@@ -434,7 +436,13 @@ async def unlink_contact(
     link = await get_link(session, application.id, contact.id)
     if link is None:
         raise LinkNotFoundError(contact.id)
-    changes = {"contact_id": contact.id, "name": contact.name, "relationship": link.relationship}
+    changes: dict[str, Any] = {
+        "contact_id": contact.id,
+        "name": contact.name,
+        "relationship": link.relationship,
+    }
+    if link.note is not None:
+        changes["note"] = link.note
     # A Core DELETE (no stale-row error): if another request unlinked it meanwhile, its
     # timeline event takes this sequence and the event below fails instead.
     await session.execute(delete(ApplicationContact).where(ApplicationContact.id == link.id))

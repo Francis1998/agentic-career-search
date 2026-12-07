@@ -196,6 +196,7 @@ def test_linking_is_idempotent_and_recorded_in_the_timeline(client: TestClient) 
         "contact_id": sam,
         "name": "Sam Lee",
         "relationship": "recruiter",
+        "note": "Reached out first",
     }
     assert events[2]["changes"] == {
         "contact_id": sam,

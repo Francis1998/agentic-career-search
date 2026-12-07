@@ -487,6 +487,7 @@ async def list_interviews(
     now: datetime,
     limit: int | None,
     offset: int = 0,
+    latest_first: bool = False,
 ) -> InterviewPage:
     """Return one page of matching interviews, the total and the window applied.
 
@@ -496,6 +497,8 @@ async def list_interviews(
         now: Reference time of ``when`` and ``days``.
         limit: Maximum number of interviews (None: all).
         offset: Number of matches to skip.
+        latest_first: Order by start, latest first, whatever ``when`` is (the calendar
+            feed: its cap then drops the oldest history, never upcoming rounds).
 
     Returns:
         Page ordered soonest first (``past``: most recent first); ``id`` breaks ties.
@@ -509,7 +512,7 @@ async def list_interviews(
         .join(Application, Application.id == Interview.application_id)
         .where(*conditions)
     )
-    if filters.when is InterviewWhen.PAST:
+    if latest_first or filters.when is InterviewWhen.PAST:
         order = (Interview.starts_at.desc(), Interview.id.desc())
     else:
         order = (Interview.starts_at.asc(), Interview.id.asc())
@@ -656,14 +659,13 @@ async def schedule_interview(
     session.add(interview)
     await session.flush()
     await _set_interviewers(session, interview, contacts)
-    changes: dict[str, Any] = {
-        "interview_id": interview.id,
-        "round": interview.round,
-        "kind": interview.kind,
-        "starts_at": rfc3339(interview.starts_at),
-        "timezone": interview.timezone,
-        "status": interview.status,
-    }
+    # Every recorded field's initial value, so later {from, to} changes and a deletion
+    # never leave the timeline without the starting point.
+    changes: dict[str, Any] = {"interview_id": interview.id}
+    for name in _RECORDED_FIELDS:
+        value = getattr(interview, name)
+        if value is not None:
+            changes[name] = _recorded_value(value)
     if contacts:
         changes["interviewer_contact_ids"] = [contact.id for contact in contacts]
     event = await record_application_event(
@@ -791,6 +793,7 @@ async def delete_interview(
         "kind": interview.kind,
         "starts_at": rfc3339(interview.starts_at),
         "status": interview.status,
+        "outcome": interview.outcome,
     }
     await session.execute(
         delete(InterviewInterviewer).where(InterviewInterviewer.interview_id == interview.id)
