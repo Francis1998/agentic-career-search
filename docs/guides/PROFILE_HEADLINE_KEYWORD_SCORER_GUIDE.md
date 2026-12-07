@@ -6,7 +6,7 @@ Score an offline professional profile headline against target role keywords.
 Never auto-posts profile updates. Closes the Careerflow / Taplio / premium
 profile-headline grader gap.
 
-Optional later polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional later polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 Distinct from `AtsKeywordCoverageScorer` and `SkillsProfileFitScorer`.
 

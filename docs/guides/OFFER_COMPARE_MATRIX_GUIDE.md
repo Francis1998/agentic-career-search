@@ -7,7 +7,7 @@ Compare multiple job offers side-by-side with a deterministic
 auto-accepts. Closes the gap vs Levels.fyi / Blind comparison UIs that are
 browser-bound.
 
-Optional later narrative polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon /
+Optional later narrative polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon /
 Kimi K3.1 Pro**. The ranking itself stays deterministic.
 
 ## Why this exists

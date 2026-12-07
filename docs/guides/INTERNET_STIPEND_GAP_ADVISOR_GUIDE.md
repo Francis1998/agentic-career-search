@@ -5,7 +5,7 @@
 Offline HITL helper for `offered_usd` bands.
 Gap vs Rippling/Deel/Remote.com internet stipend planners. Distinct from `HomeOfficeStipendGapAdvisor` / `CommuteStipendGapAdvisor`.
 
-Optional polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

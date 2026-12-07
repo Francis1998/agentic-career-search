@@ -6,7 +6,7 @@ Compute weekday overlap hours between a candidate UTC offset and a team core
 window. Never auto-applies. Closes the RemoteOK / FlexJobs / We Work Remotely
 timezone-filter gap.
 
-Optional later polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional later polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 Distinct from `LocationRemoteFitScorer` and `InterviewScheduleConflictGuard`.
 
