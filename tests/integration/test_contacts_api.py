@@ -407,3 +407,23 @@ def test_linking_a_contact_another_request_deletes_meanwhile_is_404(
     assert response.status_code == 404, response.text
     assert response.json() == {"detail": "contact not found"}
     assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]
+
+
+def test_the_link_event_records_the_initial_note(client: TestClient) -> None:
+    application = track(client, ACME)
+    sam = contact(client, "Sam Lee")
+
+    client.put(
+        f"/applications/{application}/contacts/{sam}",
+        json={"relationship": "referrer", "note": "Former teammate at Initech"},
+    )
+    client.delete(f"/applications/{application}/contacts/{sam}")
+
+    linked, unlinked = timeline(client, application)[1:]
+    assert linked["changes"] == {
+        "contact_id": sam,
+        "name": "Sam Lee",
+        "relationship": "referrer",
+        "note": "Former teammate at Initech",
+    }
+    assert unlinked["changes"]["note"] == "Former teammate at Initech"

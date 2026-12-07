@@ -833,3 +833,54 @@ def test_scheduling_with_an_interviewer_another_request_deletes_meanwhile_is_404
     assert response.json() == {"detail": f"interviewer contact {sam} not found"}
     assert client.get(f"/applications/{application}/interviews").json() == []
     assert [event["event_type"] for event in timeline(client, application)] == ["tracked"]
+
+
+def test_a_capped_calendar_keeps_upcoming_rounds_and_drops_the_oldest_history(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    pin_now(BEFORE_FALL_BACK)
+    application = track(client, ACME)
+    oldest = schedule(client, application, starts_at="2026-09-01T09:00", status="completed")
+    older = schedule(client, application, starts_at="2026-10-01T09:00", status="completed")
+    upcoming = schedule(client, application, starts_at="2026-11-02T09:00")
+
+    feed = unfold(client.get("/interviews/calendar.ics", params={"limit": 2}).text)
+
+    assert feed.count("BEGIN:VEVENT") == 2
+    assert f"/interviews/{upcoming['id']}" in feed
+    assert f"/interviews/{older['id']}" in feed
+    assert f"/interviews/{oldest['id']}" not in feed
+
+
+def test_the_scheduling_event_records_every_initial_value(client: TestClient) -> None:
+    application = track(client, ACME, stage="interview")
+    created = schedule(
+        client,
+        application,
+        kind="final",
+        title="Offer chat",
+        duration_minutes=30,
+        location="Acme HQ",
+        meeting_url="https://meet.example.com/final",
+        status="completed",
+        outcome="offer",
+    )
+
+    scheduled = timeline(client, application)[-1]
+
+    assert scheduled["changes"] == {
+        "interview_id": created["id"],
+        "round": 1,
+        "kind": "final",
+        "title": "Offer chat",
+        "starts_at": "2026-12-10T18:00:00Z",
+        "timezone": LA,
+        "duration_minutes": 30,
+        "location": "Acme HQ",
+        "meeting_url": "https://meet.example.com/final",
+        "status": "completed",
+        "outcome": "offer",
+    }
+    client.delete(f"/interviews/{created['id']}")
+    deleted = timeline(client, application)[-1]
+    assert deleted["changes"]["outcome"] == "offer"
