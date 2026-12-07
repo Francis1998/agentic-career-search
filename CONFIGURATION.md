@@ -127,8 +127,8 @@ and Google's [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-ne
 
 ## Model lifecycle (verified 2026-12-06)
 
-Lifecycle changes since the 2026-11-26 check, from Google's
-[release notes](https://aistudio.google.com/docs/changelog#12-01-2026),
+Deprecated and retired model ids that enrichment users may still have configured, from
+Google's [release notes](https://aistudio.google.com/docs/changelog#12-01-2026),
 [deprecations](https://aistudio.google.com/docs/deprecations#gemini-4-models) and
 [pricing](https://aistudio.google.com/docs/pricing#gemini-4-carbon) pages, Anthropic's
 [release notes](https://platform.claude.com/docs/en/release-notes/overview) and
