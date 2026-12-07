@@ -173,8 +173,8 @@ class TrackedHistory:
         pay_stated: Whether discovery captured a pay range for the job.
         source: Adapter type of the job's source config, if any.
         created_at: When tracking started.
-        applied_at: The applied date as recorded by the timeline up to ``as_of`` (the
-            ``applied_at`` column for an application without events).
+        applied_at: The applied date as recorded by the timeline up to ``as_of`` (see
+            :func:`applied_date`).
         entries: Stage path up to ``as_of``, oldest first (never empty).
         last_activity_at: Latest timeline event of any kind up to ``as_of``.
     """
@@ -379,30 +379,62 @@ def stage_path(
     return tuple(entries)
 
 
-def recorded_applied_at(events: Iterable[tuple[str, dict[str, Any] | None]]) -> datetime | None:
-    """The applied date the timeline records last, from ``(event_type, changes)`` rows.
+def _recorded_instant(value: object) -> datetime | None:
+    """Parse an applied date stored in an event payload (anything unparsable is unset)."""
 
-    ``tracked`` events hold the starting value (``{"applied_at": "..."}``); later
-    events hold ``{"applied_at": {"from": ..., "to": ...}}`` when it changed. Values that
-    do not parse count as unset.
+    if not isinstance(value, str):
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(value))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _applied_change(event: _Event) -> dict[str, Any] | None:
+    """The ``{"from", "to"}`` applied-date change a non-``tracked`` event records, if any."""
+
+    changes = event[3]
+    if event[0] == ApplicationEventType.TRACKED.value or not isinstance(changes, dict):
+        return None
+    change = changes.get("applied_at")
+    return change if isinstance(change, dict) else None
+
+
+def applied_date(
+    events: Sequence[_Event], replayed: int, column: datetime | None
+) -> datetime | None:
+    """The applied date after the first ``replayed`` events of an application.
+
+    The ``tracked`` event holds the starting value (``{"applied_at": "..."}``, absent
+    when unset) and later events hold ``{"applied_at": {"from": ..., "to": ...}}``
+    changes. Without a ``tracked`` event (a row not written by the tracker) the timeline
+    does not say where it started: the starting value is then the first change's
+    ``from``, or the ``applied_at`` column when no event changed it, so an unrelated
+    event such as a note never clears it.
 
     Args:
-        events: The application's events up to ``as_of``, in sequence order.
+        events: All of the application's events, in sequence order.
+        replayed: How many of them are replayed (see :func:`replayed_prefix`).
+        column: The application's current ``applied_at``.
 
     Returns:
-        The applied date at the last event, or None when none was recorded.
+        The applied date at that point of the timeline, or None.
     """
 
-    value: datetime | None = None
-    for _, changes in events:
-        if not isinstance(changes, dict) or "applied_at" not in changes:
-            continue
-        change = changes["applied_at"]
-        recorded = change.get("to") if isinstance(change, dict) else change
-        try:
-            value = as_utc(datetime.fromisoformat(recorded)) if isinstance(recorded, str) else None
-        except (ValueError, OverflowError):
-            value = None
+    tracked = next(
+        (event for event in events if event[0] == ApplicationEventType.TRACKED.value), None
+    )
+    value: datetime | None
+    if tracked is not None:
+        start = tracked[3] if isinstance(tracked[3], dict) else {}
+        value = _recorded_instant(start.get("applied_at"))
+    else:
+        first = next((change for event in events if (change := _applied_change(event))), None)
+        value = _recorded_instant(first.get("from")) if first is not None else column
+    for event in events[:replayed]:
+        change = _applied_change(event)
+        if change is not None:
+            value = _recorded_instant(change.get("to"))
     return value
 
 
@@ -1001,10 +1033,9 @@ async def load_histories(
         location, score, salary_currency, source_type = head[7:]
         created = as_utc(created_at)
         own = replayed_prefix(recorded, moment)
-        if own:
-            # The applied date as the timeline recorded it up to as_of (a later PATCH
-            # that backdates it does not rewrite a past report).
-            applied_at = recorded_applied_at((event[0], event[3]) for event in own)
+        # The applied date as the timeline recorded it up to as_of (a later PATCH that
+        # backdates it does not rewrite a past report).
+        applied_at = applied_date(recorded, len(own), applied_at)
         histories.append(
             TrackedHistory(
                 application_id=application_id,
