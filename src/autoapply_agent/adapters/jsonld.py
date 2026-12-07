@@ -15,6 +15,7 @@ from collections.abc import Iterable, Iterator
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+from pydantic import AnyHttpUrl
 
 from autoapply_agent.adapters.base import CareerSourceAdapter, JobCandidate, company_from_url
 from autoapply_agent.services.compensation import (
@@ -239,13 +240,15 @@ class JsonLdAdapter(CareerSourceAdapter):
                 continue
             try:
                 reference = urlsplit(ref)
-                # urljoin would lend the board's host to a malformed absolute "https://".
-                if reference.scheme and not reference.hostname:
-                    continue
+                if reference.scheme or ref.startswith("//"):
+                    # An explicit authority must not borrow the board's host.
+                    if not reference.hostname:
+                        continue
+                    _ = reference.port  # urlsplit validates the supplied port on access.
                 url = urljoin(base_url, ref)
-                parsed = urlsplit(url)
-                if parsed.scheme in {"http", "https"} and parsed.hostname:
-                    return url
+                # Validate without reserializing: the joined spelling is the job's identity.
+                AnyHttpUrl(url)
+                return url
             except ValueError:
                 continue
         return base_url

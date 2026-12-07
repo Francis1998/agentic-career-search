@@ -208,6 +208,47 @@ def test_hostless_absolute_urls_do_not_hide_valid_posting_links() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("unusable", "next_link", "expected"),
+    [
+        ("//", "/jobs/one", "https://board.example/jobs/one"),
+        ("//?old", "two?remote=1#role", "https://board.example/careers/two?remote=1#role"),
+        (
+            "https://jobs.example:bad/jobs/one",
+            "https://careers.example:8443/jobs/two",
+            "https://careers.example:8443/jobs/two",
+        ),
+        (
+            "https://jobs.example:70000/jobs/one",
+            "//[2001:db8::1]:8443/jobs/three",
+            "https://[2001:db8::1]:8443/jobs/three",
+        ),
+        ("//jobs.example:bad/old", "/jobs/four", "https://board.example/jobs/four"),
+        (
+            "https://bad host.example/old",
+            "https://JOBS.example:443/jobs/five",
+            "https://JOBS.example:443/jobs/five",
+        ),
+    ],
+    ids=[
+        "empty-authority",
+        "empty-authority-with-query",
+        "nonnumeric-port",
+        "high-port",
+        "network-path-port",
+        "invalid-host",
+    ],
+)
+def test_invalid_authorities_do_not_mask_the_next_posting_link(
+    unusable: str, next_link: str, expected: str
+) -> None:
+    posting = {"@type": "JobPosting", "title": "Engineer", "url": [unusable, next_link]}
+    html = f'<script type="application/ld+json">{json.dumps(posting)}</script>'
+    jobs = JsonLdAdapter("test-agent")._parse_html("https://board.example/careers/list", html, 1)
+
+    assert [job.url for job in jobs] == [expected]
+
+
 URLLESS_POSTINGS_HTML = """
 <script type="application/ld+json">
 [
