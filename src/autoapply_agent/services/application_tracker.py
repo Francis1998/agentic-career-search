@@ -23,7 +23,13 @@ from typing import Any, Final
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from autoapply_agent.db.models import Application, ApplicationEvent, Job
+from autoapply_agent.db.models import (
+    Application,
+    ApplicationEvent,
+    Job,
+    SourceConfig,
+    SourceType,
+)
 from autoapply_agent.services.application_stages import (
     PIPELINE_ORDER,
     ApplicationStage,
@@ -125,13 +131,17 @@ class AlreadyTrackedError(Exception):
 
 @dataclass(slots=True, frozen=True)
 class ApplicationFilters:
-    """Filters shared by the list, board, export and calendar endpoints.
+    """Filters shared by the list, board, export, calendar and analytics endpoints.
 
     Attributes:
         stages: Keep these stages only (empty keeps every stage).
         company: Case-insensitive substring of the job's company.
         q: Whitespace-separated terms; each must match the job's title, company or
             location, or the application's notes or next action.
+        source: Only jobs captured by a source config of this adapter type.
+        source_config_id: Only jobs captured by this source config.
+        applied_after: Only applications whose ``applied_at`` is at or after this instant.
+        applied_before: Only applications whose ``applied_at`` is before this instant.
         follow_up: Follow-up filter (see :class:`FollowUpFilter`).
         due_within_days: Horizon of ``follow_up=due``.
         include_archived: Whether archived applications are included.
@@ -142,6 +152,10 @@ class ApplicationFilters:
     stages: tuple[ApplicationStage, ...] = ()
     company: str | None = None
     q: str | None = None
+    source: SourceType | None = None
+    source_config_id: int | None = None
+    applied_after: datetime | None = None
+    applied_before: datetime | None = None
     follow_up: FollowUpFilter | None = None
     due_within_days: int = DUE_SOON_DAYS
     include_archived: bool = False
@@ -614,6 +628,18 @@ def build_conditions(
                 Application.next_action.icontains(term, autoescape=True),
             )
         )
+    if filters.source is not None:
+        conditions.append(
+            Job.source_config_id.in_(
+                select(SourceConfig.id).where(SourceConfig.source_type == filters.source.value)
+            )
+        )
+    if filters.source_config_id is not None:
+        conditions.append(Job.source_config_id == filters.source_config_id)
+    if filters.applied_after is not None:
+        conditions.append(Application.applied_at >= as_utc(filters.applied_after))
+    if filters.applied_before is not None:
+        conditions.append(Application.applied_at < as_utc(filters.applied_before))
     moment = as_utc(now)
     if filters.follow_up is FollowUpFilter.OVERDUE:
         conditions.append(Application.next_action_at < moment)

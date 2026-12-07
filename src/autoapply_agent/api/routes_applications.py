@@ -4,9 +4,10 @@
 through ``saved → applied → interview → offer → accepted / rejected`` (validated by the
 state machine in :mod:`~autoapply_agent.services.application_stages`; illegal moves are
 ``409``), and every change is appended to the application's timeline
-(``GET /applications/{id}/events``). Lists, a board view, CSV/JSON Lines exports and an
-iCalendar feed of follow-ups read the same data. This is local bookkeeping only: no
-route submits an application or contacts an employer.
+(``GET /applications/{id}/events``). Lists, a board view, CSV/JSON Lines exports, an
+iCalendar feed of follow-ups and job-search analytics (``GET /applications/analytics``)
+read the same data. This is local bookkeeping only: no route submits an application or
+contacts an employer.
 """
 
 from __future__ import annotations
@@ -14,16 +15,26 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.api.deps import get_session, get_settings
 from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
-from autoapply_agent.db.models import SQLITE_MAX_INTEGER, Application, ApplicationEvent, Job
+from autoapply_agent.db.models import (
+    SQLITE_MAX_INTEGER,
+    Application,
+    ApplicationEvent,
+    Job,
+    SourceType,
+)
+from autoapply_agent.schemas.application_analytics import ApplicationAnalyticsRead
 from autoapply_agent.schemas.applications import (
     ApplicationArchiveRequest,
     ApplicationBoardRead,
@@ -32,6 +43,22 @@ from autoapply_agent.schemas.applications import (
     ApplicationRead,
     ApplicationUpdate,
     BoardColumnRead,
+)
+from autoapply_agent.services.application_analytics import (
+    DEFAULT_BREAKDOWN_TOP,
+    DEFAULT_COHORT_WEEKS,
+    DEFAULT_STALE_AFTER_DAYS,
+    DEFAULT_STALE_LIMIT,
+    MAX_BREAKDOWN_TOP,
+    MAX_COHORT_WEEKS,
+    MAX_STALE_AFTER_DAYS,
+    MAX_STALE_LIMIT,
+    AnalyticsOptions,
+    application_analytics,
+)
+from autoapply_agent.services.application_analytics_render import (
+    render_analytics_csv,
+    render_analytics_markdown,
 )
 from autoapply_agent.services.application_export import (
     render_applications_csv,
@@ -57,6 +84,8 @@ from autoapply_agent.services.application_tracker import (
     tracked_application_id,
     update_application,
 )
+from autoapply_agent.services.cron import CronError, load_zone
+from autoapply_agent.services.job_search import as_utc
 
 router = APIRouter(prefix="/applications", tags=["applications"])
 logger = logging.getLogger(__name__)
@@ -67,6 +96,10 @@ EXPORT_MEDIA_TYPES: dict[str, str] = {
     "jsonl": "application/x-ndjson",
 }
 ICS_MEDIA_TYPE = "text/calendar; charset=utf-8"
+ANALYTICS_MEDIA_TYPES: dict[str, str] = {
+    "csv": "text/csv; charset=utf-8",
+    "markdown": "text/markdown; charset=utf-8",
+}
 _NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"description": "Application not found"}}
 _WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
     **_NOT_FOUND,
@@ -75,10 +108,31 @@ _WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
 _CONCURRENT_UPDATE = "application was changed by another request; retry"
 
 
-def get_application_filters(
-    stage: list[ApplicationStage] | None = Query(
-        default=None, description="Keep these stages (repeat the parameter for several)."
-    ),
+def _query_error(name: str, kind: str, message: str, value: object) -> RequestValidationError:
+    """A 422 error for one query parameter, in FastAPI's usual error-list shape."""
+
+    return RequestValidationError(
+        [{"type": kind, "loc": ("query", name), "msg": message, "input": value}]
+    )
+
+
+def _utc_query(name: str, value: datetime | None) -> datetime | None:
+    """Convert a date-time query parameter to aware UTC (naive values are UTC)."""
+
+    if value is None:
+        return None
+    try:
+        return as_utc(value)
+    except OverflowError:
+        raise _query_error(
+            name,
+            "datetime_utc_range",
+            "Datetime is outside the supported UTC range",
+            value.isoformat(),
+        ) from None
+
+
+def get_scope_filters(
     company: str | None = Query(
         default=None, max_length=256, description="Case-insensitive company substring."
     ),
@@ -87,6 +141,61 @@ def get_application_filters(
         max_length=200,
         description="Space-separated terms; each must match the job title, company or "
         "location, or the application's notes or next action.",
+    ),
+    source: SourceType | None = Query(
+        default=None,
+        description="Only jobs captured by a source config of this adapter type, e.g. greenhouse.",
+    ),
+    source_config_id: int | None = Query(
+        default=None,
+        ge=1,
+        le=SQLITE_MAX_INTEGER,
+        description="Only jobs captured by this source config.",
+    ),
+    applied_after: datetime | None = Query(
+        default=None,
+        description="Only applications with applied_at at or after this date or date-time "
+        "(ISO-8601; naive means UTC).",
+    ),
+    applied_before: datetime | None = Query(
+        default=None,
+        description="Only applications with applied_at before this date or date-time.",
+    ),
+    include_archived: bool = Query(default=False, description="Include archived applications."),
+) -> ApplicationFilters:
+    """Parse the filters that choose which applications are in scope.
+
+    They are shared by the list, board, export, calendar and analytics endpoints.
+
+    Raises:
+        RequestValidationError: If a date-time falls outside the UTC range or
+            ``applied_before`` is not later than ``applied_after``.
+    """
+
+    after = _utc_query("applied_after", applied_after)
+    before = _utc_query("applied_before", applied_before)
+    if after is not None and before is not None and before <= after:
+        raise _query_error(
+            "applied_before",
+            "value_error",
+            "applied_before must be later than applied_after",
+            applied_before.isoformat() if applied_before else None,
+        )
+    return ApplicationFilters(
+        company=company,
+        q=q,
+        source=source,
+        source_config_id=source_config_id,
+        applied_after=after,
+        applied_before=before,
+        include_archived=include_archived,
+    )
+
+
+def get_application_filters(
+    scope: ApplicationFilters = Depends(get_scope_filters),
+    stage: list[ApplicationStage] | None = Query(
+        default=None, description="Keep these stages (repeat the parameter for several)."
     ),
     follow_up: FollowUpFilter | None = Query(
         default=None,
@@ -99,7 +208,6 @@ def get_application_filters(
         le=MAX_DUE_WITHIN_DAYS,
         description="Horizon of follow_up=due, in days.",
     ),
-    include_archived: bool = Query(default=False, description="Include archived applications."),
     job_id: int | None = Query(
         default=None, ge=1, le=SQLITE_MAX_INTEGER, description="Only the application of this job."
     ),
@@ -111,13 +219,11 @@ def get_application_filters(
 ) -> ApplicationFilters:
     """Parse the filter query parameters shared by list, board, export and calendar."""
 
-    return ApplicationFilters(
+    return replace(
+        scope,
         stages=tuple(dict.fromkeys(stage or ())),
-        company=company,
-        q=q,
         follow_up=follow_up,
         due_within_days=due_within_days,
-        include_archived=include_archived,
         job_id=job_id,
         sort=sort,
     )
@@ -382,14 +488,9 @@ async def follow_up_calendar(
     """
 
     now = utc_now()
-    scheduled = ApplicationFilters(
-        stages=filters.stages,
-        company=filters.company,
-        q=filters.q,
+    scheduled = replace(
+        filters,
         follow_up=filters.follow_up or FollowUpFilter.SCHEDULED,
-        due_within_days=filters.due_within_days,
-        include_archived=filters.include_archived,
-        job_id=filters.job_id,
         sort=ApplicationSort.NEXT_ACTION,
     )
     page = await list_applications(session, scheduled, now=now, limit=limit)
@@ -409,6 +510,114 @@ async def follow_up_calendar(
         content=document,
         media_type=ICS_MEDIA_TYPE,
         headers={"Content-Disposition": 'inline; filename="follow-ups.ics"'},
+    )
+
+
+@router.get(
+    "/analytics",
+    response_model=ApplicationAnalyticsRead,
+    responses={
+        200: {
+            "description": "JSON report, a tidy CSV attachment (OWASP CSV-injection safe) or "
+            "a Markdown report.",
+            "content": {"text/csv": {}, "text/markdown": {}},
+        }
+    },
+)
+async def get_application_analytics(
+    filters: ApplicationFilters = Depends(get_scope_filters),
+    as_of: datetime | None = Query(
+        default=None,
+        description="Count the history up to this instant (ISO-8601; naive means UTC). "
+        "Defaults to now.",
+    ),
+    timezone: str = Query(
+        default="UTC",
+        max_length=64,
+        description="IANA time zone of the weekly cohorts, e.g. America/Los_Angeles.",
+    ),
+    stale_after_days: int = Query(
+        default=DEFAULT_STALE_AFTER_DAYS,
+        ge=1,
+        le=MAX_STALE_AFTER_DAYS,
+        description="Days without a stage change that make an open application stale.",
+    ),
+    weeks: int = Query(
+        default=DEFAULT_COHORT_WEEKS,
+        ge=1,
+        le=MAX_COHORT_WEEKS,
+        description="Most recent ISO weeks in the cohort table.",
+    ),
+    top: int = Query(
+        default=DEFAULT_BREAKDOWN_TOP,
+        ge=1,
+        le=MAX_BREAKDOWN_TOP,
+        description="Largest source and company groups kept in the breakdowns.",
+    ),
+    stale_limit: int = Query(
+        default=DEFAULT_STALE_LIMIT,
+        ge=0,
+        le=MAX_STALE_LIMIT,
+        description="Stale applications listed (all of them are counted).",
+    ),
+    report_format: Literal["json", "csv", "markdown"] = Query(
+        default="json", alias="format", description="json, csv (spreadsheets) or markdown."
+    ),
+    session: AsyncSession = Depends(get_session),
+) -> ApplicationAnalyticsRead | Response:
+    """Job-search analytics computed from the recorded stage history.
+
+    The funnel and stage-to-stage conversion, response rate and days to first response,
+    time in stage, outcomes, breakdowns by source, company, score band, remote flag and
+    stated pay, weekly cohorts and stale applications. Every rate comes with its ``n``,
+    a Wilson 95 % interval and ``small_sample`` when n < 5. Takes the list filters that
+    choose applications (company, q, source, source_config_id, applied_after,
+    applied_before, include_archived); ``as_of`` replays the history up to an instant.
+
+    Args:
+        filters: Scope filters shared with the list, board and export endpoints.
+        as_of: Reference instant (default now).
+        timezone: IANA zone of the weekly cohorts.
+        stale_after_days: Stale threshold in days.
+        weeks: Number of cohort weeks.
+        top: Source and company groups kept.
+        stale_limit: Stale applications listed.
+        report_format: ``json``, ``csv`` or ``markdown``.
+        session: Request-scoped async session.
+
+    Returns:
+        The report, or a CSV / Markdown response.
+
+    Raises:
+        RequestValidationError: If ``as_of`` is outside the UTC range or ``timezone`` is
+            not an IANA time zone.
+    """
+
+    try:
+        load_zone(timezone)
+    except CronError as exc:
+        raise _query_error("timezone", "value_error", str(exc), timezone) from None
+    now = utc_now()
+    options = AnalyticsOptions(
+        as_of=_utc_query("as_of", as_of) or now,
+        timezone=timezone,
+        stale_after_days=stale_after_days,
+        weeks=weeks,
+        top=top,
+        stale_limit=stale_limit,
+    )
+    report = await application_analytics(session, filters, options)
+    if report_format == "json":
+        return report
+    if report_format == "csv":
+        filename = f"application-analytics-{now:%Y%m%dT%H%M%SZ}.csv"
+        return Response(
+            content=render_analytics_csv(report),
+            media_type=ANALYTICS_MEDIA_TYPES["csv"],
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    return Response(
+        content=render_analytics_markdown(report), media_type=ANALYTICS_MEDIA_TYPES["markdown"]
     )
 
 
