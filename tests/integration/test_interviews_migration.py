@@ -279,3 +279,48 @@ def test_ids_stay_unique_across_a_downgrade_and_a_new_upgrade(tmp_path: Path) ->
             assert (contact.id, interview.id) == (3, 4)
     finally:
         engine.dispose()
+
+
+def test_interviewer_only_contact_ids_stay_unique_after_a_new_upgrade(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'interviews.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, "head")
+    engine = create_sync_engine(database_url)
+    with Session(engine) as session, session.begin():
+        session.add(Run(id="run-a", status="completed"))
+        session.add(
+            Job(
+                run_id="run-a",
+                title="Engineer",
+                url="https://example.com/1",
+                score=0.5,
+                plan_steps=[],
+            )
+        )
+        session.flush()
+        session.add(Application(job_id=1, stage="interview"))
+        session.flush()
+        interviewers = {"from": [3], "to": [3, 4]}
+        for sequence, kind, changes in (
+            (1, "interview_scheduled", {"interview_id": 1, "interviewer_contact_ids": [3]}),
+            (2, "interview_updated", {"interview_id": 1, "interviewer_contact_ids": interviewers}),
+        ):
+            session.add(
+                ApplicationEvent(
+                    application_id=1, sequence=sequence, event_type=kind, changes=changes
+                )
+            )
+    engine.dispose()
+
+    command.downgrade(config, PREVIOUS_HEAD)
+    command.upgrade(config, "head")
+
+    engine = create_sync_engine(database_url)
+    try:
+        with Session(engine) as session, session.begin():
+            contact = Contact(name="Zoe Park")
+            session.add(contact)
+            session.flush()
+            assert contact.id == 5
+    finally:
+        engine.dispose()
