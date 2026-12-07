@@ -701,3 +701,18 @@ async def test_five_thousand_applications_take_two_queries(
     assert [step.reached for step in report.funnel] == [5_000, 4_000, 2_000, 1_000, 1_000]
     assert len(statements) == 2, statements
     assert elapsed < 10, f"analytics over {total} applications took {elapsed:.2f}s"
+
+
+def test_an_applied_date_at_the_start_of_the_calendar_counts_before_the_window() -> None:
+    # The API accepts any past applied_at; 0001-01-01 UTC is still year 0 in Los Angeles.
+    ancient = datetime(1, 1, 1, tzinfo=UTC)
+    history = _history([(S.SAVED, day(0)), (S.APPLIED, day(1))], applied_at=ancient)
+
+    report = build_report(
+        [history],
+        filters=ApplicationFilters(),
+        options=AnalyticsOptions(as_of=day(10), timezone="America/Los_Angeles", weeks=2),
+    )
+
+    assert report.cohorts.applied_before_window == 1
+    assert [week.applied for week in report.cohorts.weeks] == [0, 0]
