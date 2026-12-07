@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -62,6 +63,7 @@ async def test_report_conforms_to_the_output_schema_with_a_text_summary(
     text = result["content"][0]["text"]
     assert "Funnel: saved 3 → applied 2 → interview 1 → offer 0 → accepted 0" in text
     assert "Response 100.0% (95% CI 34.2-100.0%, n=2, small sample)" in text
+    assert "greenhouse: interview 100.0% (95% CI 20.7-100.0%, n=1, small sample)" in text
     assert "Note: Breakdowns and cohorts describe your own history" in text
 
 
@@ -126,3 +128,20 @@ async def test_list_applications_takes_the_shared_scope_filters(
     assert result["isError"] is False, result["content"][0]["text"]
     assert [item["job_id"] for item in result["structuredContent"]["applications"]] == [3, 1]
     assert dated["structuredContent"]["total"] == 0
+
+
+async def test_as_of_and_applied_bounds_are_echoed_exactly(server: CareerSearchMcpServer) -> None:
+    result = await result_of(
+        server,
+        TOOL,
+        {"as_of": "2030-01-01T12:00:00.9Z", "applied_after": "2026-01-01T00:00:00.25Z"},
+    )
+
+    structured = result["structuredContent"]
+    assert datetime.fromisoformat(structured["as_of"]) == datetime(
+        2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC
+    )
+    assert datetime.fromisoformat(structured["filters"]["applied_after"]) == datetime(
+        2026, 1, 1, 0, 0, 0, 250_000, tzinfo=UTC
+    )
+    assert validate(structured, TOOLS_BY_NAME[TOOL].output_schema, "out") == []

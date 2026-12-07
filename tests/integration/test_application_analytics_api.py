@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -205,3 +205,30 @@ def test_markdown_escapes_captured_text(client: TestClient) -> None:
     assert "\\[click\\]\\(https://evil.example\\)" in text
     assert "](https://evil.example" not in text
     assert "## Reading these numbers" in text
+
+
+def test_markdown_breakdowns_carry_intervals_and_an_omitted_stale_listing_is_not_none(
+    client: TestClient,
+) -> None:
+    text = client.get(
+        "/applications/analytics",
+        params={"format": "markdown", "as_of": "2099-01-01T00:00:00Z", "stale_limit": 0},
+    ).text
+
+    greenhouse = next(line for line in text.splitlines() if line.startswith("| greenhouse |"))
+    # acme responded (interview), evil is still waiting: 1 of 2, Wilson 9.5-90.5 %.
+    assert "50.0% (9.5-90.5%) of 2*" in greenhouse
+    stale = text.split("## Stale", 1)[1].split("##", 1)[0]
+    assert "(3)" in stale
+    assert "None." not in stale
+    assert "listing omitted (stale_limit=0)" in stale
+
+
+def test_csv_echoes_the_exact_as_of_it_was_computed_for(client: TestClient) -> None:
+    response = client.get(
+        "/applications/analytics", params={"format": "csv", "as_of": "2030-01-01T12:00:00.9Z"}
+    )
+
+    rows = list(csv.reader(io.StringIO(response.text)))
+    as_of = next(row[4] for row in rows if row[0] == "report" and row[3] == "as_of")
+    assert datetime.fromisoformat(as_of) == datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)

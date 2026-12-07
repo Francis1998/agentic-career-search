@@ -31,17 +31,22 @@ K     saved 25                                     tracked after day 20
 
 from __future__ import annotations
 
+import importlib.util
+import sqlite3
 import time
 from collections.abc import AsyncIterator
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 from sqlalchemy import event, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from autoapply_agent.core.config import Settings
 from autoapply_agent.db.base import Base
 from autoapply_agent.db.models import (
     Application,
@@ -74,6 +79,7 @@ from autoapply_agent.services.application_tracker import (
 )
 
 S = ApplicationStage
+DEMO_SEEDER = Path(__file__).resolve().parents[2] / "scripts" / "seed_analytics_demo.py"
 BASE = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
 AS_OF_DAY = 20
 
@@ -716,3 +722,116 @@ def test_an_applied_date_at_the_start_of_the_calendar_counts_before_the_window()
 
     assert report.cohorts.applied_before_window == 1
     assert [week.applied for week in report.cohorts.weeks] == [0, 0]
+
+
+# ---------------------------------------------------------------------------
+# Review findings (PR #360)
+# ---------------------------------------------------------------------------
+
+
+def test_a_rejection_after_moving_back_from_applied_is_not_a_response() -> None:
+    # Out-of-band backward history: the rejection left saved, not applied.
+    backward = _history(
+        [(S.APPLIED, day(0)), (S.SAVED, day(2)), (S.REJECTED, day(4))], applied_at=day(0)
+    )
+    # Re-applied after moving back: the move out of the second applied visit answers.
+    reapplied = _history(
+        [(S.APPLIED, day(0)), (S.SAVED, day(1)), (S.APPLIED, day(3)), (S.INTERVIEW, day(5))],
+        application_id=2,
+        applied_at=day(0),
+    )
+
+    report = build_report(
+        [backward, reapplied], filters=ApplicationFilters(), options=AnalyticsOptions(as_of=day(10))
+    )
+
+    assert (report.response.responded, report.response.positive) == (1, 1)
+    assert report.response.negative == 0
+    assert report.response.days_to_first_response.model_dump() == {
+        "n": 1,
+        "median_days": 5.0,
+        "p75_days": 5.0,
+    }
+    assert report.outcomes.rejected_at["saved"] == 1
+
+
+async def test_the_report_reads_applications_and_events_in_one_snapshot(
+    factory: async_sessionmaker[AsyncSession], ids: dict[str, int], tmp_path: Path
+) -> None:
+    statements: list[str] = []
+
+    def archive_d_between_reads(*args: Any) -> None:
+        statements.append(args[2])
+        if len(statements) == 2:
+            with closing(sqlite3.connect(tmp_path / "analytics.db")) as other:
+                other.execute("UPDATE applications SET archived = 1 WHERE id = ?", (ids["D"],))
+                other.commit()
+
+    async with factory() as session:
+        engine = session.bind.sync_engine
+        event.listen(engine, "before_cursor_execute", archive_d_between_reads)
+        try:
+            report = await application_analytics(
+                session, ApplicationFilters(), AnalyticsOptions(as_of=day(AS_OF_DAY))
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", archive_d_between_reads)
+
+    # D was in scope when the report read it, so its saved visit (days 0-3) still counts.
+    assert report.summary.applications == 8
+    assert report.time_in_stage[0].closed.n == 5
+
+
+async def test_a_past_report_uses_the_applied_date_recorded_at_that_time(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with factory() as session:
+        jobs = await seed_jobs(session, JOBS[:1])
+        application = await replay(
+            session, jobs["A"], [(0, S.SAVED), (1, S.APPLIED), (4, S.INTERVIEW)]
+        )
+        # On day 8 the user backdates applied_at to day -1 (Sunday of the week before).
+        await update_application(
+            session, application, ApplicationPatch(applied_at=day(-1)), now=day(8)
+        )
+        await session.commit()
+
+    past = await report_for(factory, as_of=day(6), weeks=2)
+    later = await report_for(factory, as_of=day(9), weeks=3)
+
+    assert past.response.days_to_first_response.median_days == 3.0
+    assert [week.applied for week in past.cohorts.weeks] == [0, 1]
+    assert later.response.days_to_first_response.median_days == 5.0
+    assert [week.applied for week in later.cohorts.weeks] == [1, 0, 0]
+
+
+def _demo_seeder() -> ModuleType:
+    """Load ``scripts/seed_analytics_demo.py`` as a module."""
+
+    spec = importlib.util.spec_from_file_location("seed_analytics_demo_script", DEMO_SEEDER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_the_demo_seeder_only_fills_an_empty_database(
+    factory: async_sessionmaker[AsyncSession], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeder = _demo_seeder()
+    empty = f"sqlite+aiosqlite:///{tmp_path / 'demo.db'}"
+    monkeypatch.setattr(seeder, "settings", Settings(DATABASE_URL=empty, ENVIRONMENT="test"))
+    assert await seeder.seed_analytics_demo() == 32
+
+    async with factory() as session:
+        await seed_jobs(session, JOBS[:1])
+        await session.commit()
+    used = f"sqlite+aiosqlite:///{tmp_path / 'analytics.db'}"
+    monkeypatch.setattr(seeder, "settings", Settings(DATABASE_URL=used, ENVIRONMENT="test"))
+
+    # Captured jobs but no applications yet: demo data would mix into real results.
+    with pytest.raises(SystemExit, match="seed an empty one"):
+        await seeder.seed_analytics_demo()
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(Application)) == 0
+        assert await session.scalar(select(func.count()).select_from(Job)) == 1
