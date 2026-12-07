@@ -949,3 +949,13 @@ def test_automatic_rounds_stop_at_the_limit(client: TestClient) -> None:
     assert response.status_code == 422, response.text
     assert response.json()["detail"][0]["type"] == "round_limit"
     assert len(client.get(f"/applications/{application}/interviews").json()) == 1
+
+
+def test_local_times_keep_the_seconds_of_the_start(client: TestClient) -> None:
+    created = schedule(client, track(client, ACME), starts_at="2026-12-10T10:00:45")
+
+    assert created["starts_at"] == "2026-12-10T18:00:45Z"
+    assert (created["local_start"], created["local_end"]) == (
+        "2026-12-10T10:00:45-08:00",
+        "2026-12-10T11:00:45-08:00",
+    )

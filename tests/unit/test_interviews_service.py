@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -277,3 +281,48 @@ def test_calendars_never_publish_posting_links_with_credentials() -> None:
         unfolded = feed.replace("\r\n ", "")
         assert "s3cret" not in unfolded
         assert "Posting:" not in unfolded
+
+
+_NO_TZ_DATABASE_SCRIPT = """
+import sys
+
+from fastapi.testclient import TestClient
+
+from autoapply_agent.core.config import Settings
+from autoapply_agent.main import create_app
+
+settings = Settings(DATABASE_URL=sys.argv[1], ENABLE_WORKER=False, ENVIRONMENT="test")
+with TestClient(create_app(settings)) as client:
+    for path in ("/interviews", "/interviews?days=7&timezone=UTC", "/interviews/calendar.ics"):
+        print(path, client.get(path).status_code)
+"""
+
+
+def test_the_api_starts_and_serves_utc_without_a_time_zone_database(tmp_path: Path) -> None:
+    empty_tz_path = tmp_path / "no-zoneinfo"
+    empty_tz_path.mkdir()
+    environment = {
+        **os.environ,
+        "PYTHONTZPATH": str(empty_tz_path),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+    }
+    database_url = f"sqlite+aiosqlite:///{tmp_path / 'no-tz.db'}"
+
+    result = subprocess.run(
+        [sys.executable, "-c", _NO_TZ_DATABASE_SCRIPT, database_url],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split() == [
+        "/interviews",
+        "200",
+        "/interviews?days=7&timezone=UTC",
+        "200",
+        "/interviews/calendar.ics",
+        "200",
+    ]
