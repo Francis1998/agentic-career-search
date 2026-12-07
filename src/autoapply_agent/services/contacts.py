@@ -67,6 +67,14 @@ class ContactSort(StrEnum):
     CREATED = "created"
 
 
+class ContactNotFoundError(LookupError):
+    """The contact is gone: another request deleted it after it was loaded."""
+
+
+class LinkNotFoundError(LookupError):
+    """The contact is not linked to the application (any more)."""
+
+
 class ContactInUseError(Exception):
     """The contact is still linked to applications or listed as an interviewer.
 
@@ -255,13 +263,15 @@ async def application_contacts(
 async def get_link(
     session: AsyncSession, application_id: int, contact_id: int
 ) -> ApplicationContact | None:
-    """The link between an application and a contact, if any."""
+    """The link between an application and a contact, if any (re-read from the database)."""
 
     return await session.scalar(
-        select(ApplicationContact).where(
+        select(ApplicationContact)
+        .where(
             ApplicationContact.application_id == application_id,
             ApplicationContact.contact_id == contact_id,
         )
+        .execution_options(populate_existing=True)
     )
 
 
@@ -343,11 +353,14 @@ async def link_contact(
         already had this relationship and note).
 
     Raises:
+        ContactNotFoundError: If another request deleted the contact meanwhile.
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
             application (or linked the same contact) meanwhile.
     """
 
     revision = await begin_application_write(session, application)
+    if await session.scalar(select(Contact.id).where(Contact.id == contact.id)) is None:
+        raise ContactNotFoundError(contact.id)
     link = await get_link(session, application.id, contact.id)
     created = link is None
     if link is None:
@@ -388,7 +401,6 @@ async def link_contact(
 async def unlink_contact(
     session: AsyncSession,
     application: Application,
-    link: ApplicationContact,
     contact: Contact,
     *,
     now: datetime,
@@ -398,11 +410,16 @@ async def unlink_contact(
     The contact stays in the contacts book (and on any interview it is listed on).
 
     Raises:
+        LinkNotFoundError: If the contact is not linked (another request may have just
+            unlinked it).
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
             application meanwhile.
     """
 
     revision = await begin_application_write(session, application)
+    link = await get_link(session, application.id, contact.id)
+    if link is None:
+        raise LinkNotFoundError(contact.id)
     changes = {"contact_id": contact.id, "name": contact.name, "relationship": link.relationship}
     # A Core DELETE (no stale-row error): if another request unlinked it meanwhile, its
     # timeline event takes this sequence and the event below fails instead.

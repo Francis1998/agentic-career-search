@@ -36,12 +36,13 @@ from autoapply_agent.schemas.validators import tag_list
 from autoapply_agent.services.contacts import (
     ContactFilters,
     ContactInUseError,
+    ContactNotFoundError,
     ContactSort,
+    LinkNotFoundError,
     application_contacts,
     contact_links,
     create_contact,
     delete_contact,
-    get_link,
     interviews_with,
     link_contact,
     list_contacts,
@@ -313,15 +314,21 @@ async def link_application_contact(
 
     application, _ = await load_application(session, application_id)
     contact = await _load_contact(session, contact_id)
-    async with commit_or_conflict(session):
-        link, created, event = await link_contact(
-            session,
-            application,
-            contact,
-            payload.relationship,
-            note=payload.note,
-            now=clock(),
-        )
+    try:
+        async with commit_or_conflict(session):
+            link, created, event = await link_contact(
+                session,
+                application,
+                contact,
+                payload.relationship,
+                note=payload.note,
+                now=clock(),
+            )
+    except ContactNotFoundError:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="contact not found"
+        ) from None
     if event is not None:
         logger.info(
             "application_updated application_id=%d event=%s sequence=%d",
@@ -361,15 +368,18 @@ async def unlink_application_contact(
     """
 
     application, _ = await load_application(session, application_id)
-    link = await get_link(session, application_id, contact_id)
     contact = await session.get(Contact, contact_id)
-    if link is None or contact is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="contact is not linked to this application",
-        )
-    async with commit_or_conflict(session):
-        event = await unlink_contact(session, application, link, contact, now=clock())
+    not_linked = HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="contact is not linked to this application"
+    )
+    if contact is None:
+        raise not_linked
+    try:
+        async with commit_or_conflict(session):
+            event = await unlink_contact(session, application, contact, now=clock())
+    except LinkNotFoundError:
+        await session.rollback()
+        raise not_linked from None
     logger.info(
         "application_updated application_id=%d event=%s sequence=%d",
         application.id,

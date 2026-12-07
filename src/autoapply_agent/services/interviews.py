@@ -112,6 +112,10 @@ class InterviewerNotFoundError(LookupError):
         super().__init__(f"interviewer contact {contact_id} not found")
 
 
+class InterviewNotFoundError(LookupError):
+    """The interview is gone: another request deleted it after it was loaded."""
+
+
 class LocalTimeError(ValueError):
     """A local start time does not exist in its time zone (a daylight-saving gap)."""
 
@@ -504,6 +508,22 @@ async def _interviewer_contacts(session: AsyncSession, contact_ids: Sequence[int
     return [found[contact_id] for contact_id in contact_ids]
 
 
+async def _reload_interview(session: AsyncSession, interview: Interview) -> None:
+    """Re-read ``interview`` after :func:`begin_application_write` took the revision.
+
+    Raises:
+        InterviewNotFoundError: If another request deleted it since it was loaded.
+    """
+
+    fresh = await session.scalar(
+        select(Interview)
+        .where(Interview.id == interview.id)
+        .execution_options(populate_existing=True)
+    )
+    if fresh is None:
+        raise InterviewNotFoundError(interview.id)
+
+
 async def _set_interviewers(
     session: AsyncSession, interview: Interview, contacts: Sequence[Contact]
 ) -> None:
@@ -619,6 +639,7 @@ async def update_interview(
         The interviewers after the update and the event (None when nothing recorded).
 
     Raises:
+        InterviewNotFoundError: If another request deleted the interview meanwhile.
         OutcomeStatusError: If the resulting outcome does not fit the resulting status.
         InterviewerNotFoundError: If an interviewer id does not exist.
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
@@ -626,7 +647,7 @@ async def update_interview(
     """
 
     revision = await begin_application_write(session, application)
-    await session.refresh(interview)
+    await _reload_interview(session, interview)
     problem = outcome_problem(
         InterviewStatus(values.get("status", interview.status)),
         InterviewOutcome(values.get("outcome", interview.outcome)),
@@ -688,11 +709,13 @@ async def delete_interview(
     mistake.
 
     Raises:
+        InterviewNotFoundError: If another request deleted the interview meanwhile.
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
             application meanwhile.
     """
 
     revision = await begin_application_write(session, application)
+    await _reload_interview(session, interview)
     changes = {
         "interview_id": interview.id,
         "round": interview.round,

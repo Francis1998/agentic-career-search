@@ -47,6 +47,7 @@ from autoapply_agent.services.interviews import (
     MAX_WINDOW_DAYS,
     InterviewerNotFoundError,
     InterviewFilters,
+    InterviewNotFoundError,
     InterviewRecord,
     InterviewWhen,
     LocalTimeError,
@@ -182,6 +183,12 @@ def _not_found(exc: InterviewerNotFoundError) -> HTTPException:
     """The ``404`` of an unknown interviewer contact id."""
 
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+def _interview_gone() -> HTTPException:
+    """The ``404`` of an interview another request deleted meanwhile."""
+
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="interview not found")
 
 
 def _log(application_id: int, event_type: str, sequence: int) -> None:
@@ -488,6 +495,9 @@ async def update_interview_entry(
     except InterviewerNotFoundError as exc:
         await session.rollback()
         raise _not_found(exc) from None
+    except InterviewNotFoundError:
+        await session.rollback()
+        raise _interview_gone() from None
     if event is not None:
         _log(record.application.id, event.event_type, event.sequence)
     return InterviewRead.from_record(await _load_interview(session, interview_id))
@@ -516,7 +526,13 @@ async def delete_interview_entry(
     """
 
     record = await _load_interview(session, interview_id)
-    async with commit_or_conflict(session):
-        event = await delete_interview(session, record.interview, record.application, now=clock())
+    try:
+        async with commit_or_conflict(session):
+            event = await delete_interview(
+                session, record.interview, record.application, now=clock()
+            )
+    except InterviewNotFoundError:
+        await session.rollback()
+        raise _interview_gone() from None
     _log(record.application.id, event.event_type, event.sequence)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
