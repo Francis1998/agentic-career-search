@@ -17,7 +17,7 @@ Configuration is environment-variable driven via `pydantic-settings`.
 | `LLM_PROVIDER` | `gemini` | Active LLM provider: `gemini`, `kimi`, `claude`, `gpt` |
 | `LLM_TIMEOUT_SECONDS` | `12.0` | LLM API timeout in seconds |
 | `GEMINI_API_KEY` | _empty_ | Gemini API key |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`) keep Google's default output limit |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) keep Google's default output limit. `gemini-4-argon` is deprecated but still accepted: from 2026-12-15 Google serves it with `gemini-4-carbon` ([model lifecycle](#model-lifecycle-verified-2026-12-06)) |
 | `KIMI_API_KEY` | _empty_ | Kimi (Moonshot) API key |
 | `KIMI_MODEL` | `kimi-k3.1-pro` | Kimi model; K3 models get `reasoning_effort: low` |
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi base URL (`https://api.moonshot.cn/v1` for mainland-China accounts) |
@@ -64,6 +64,7 @@ GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.8-flash
 # GEMINI_MODEL=gemini-4-hydrogen   # Google's recommended upgrade; 2x the price through 2026-12-31
 # GEMINI_MODEL=gemini-4-neon       # near-Carbon quality at a lower cost per task; paid tier only
+# GEMINI_MODEL=gemini-4-carbon     # strongest reasoning; paid tier only; replaces the deprecated gemini-4-argon
 ```
 
 ### LLM enrichment enabled (Kimi example)
@@ -99,9 +100,10 @@ OPENAI_REASONING_EFFORT=none
 OPENAI_BASE_URL=https://api.openai.com/v1
 ```
 
-## Newest models (verified 2026-11-19)
+## Newest models (verified 2026-12-06)
 
-Released after the 2026-11-12 line-up; none of them is a default. Values from the
+Released after the 2026-11-12 line-up; none of them is a default, and all three are
+still current on 2026-12-06. Values from the
 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 and [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) model
 pages, OpenAI's [GPT-6.2 migration guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra),
@@ -122,6 +124,37 @@ and Google's [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-ne
 - Gemini 4 Neon sits between Gemini 4 Hydrogen and Gemini 4 Carbon and is paid tier only:
   with a free-tier key, the request fails and enrichment falls back to deterministic-only
   output. Batch and Flex cost $1.50 / $7.50 per 1M tokens, Priority $5.40 / $27.
+
+## Model lifecycle (verified 2026-12-06)
+
+Lifecycle changes since the 2026-11-26 check, from Google's
+[release notes](https://aistudio.google.com/docs/changelog#12-01-2026),
+[deprecations](https://aistudio.google.com/docs/deprecations#gemini-4-models) and
+[pricing](https://aistudio.google.com/docs/pricing#gemini-4-carbon) pages, Anthropic's
+[release notes](https://platform.claude.com/docs/en/release-notes/overview) and
+[model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations),
+and Moonshot's [Kimi K3.1 Pro pricing](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing)
+page. None of these ids is an enrichment default: deprecated ids keep working (or are
+routed) as shown, retired ids error.
+
+| Model id | Status | What enrichment gets | Set instead |
+|---|---|---|---|
+| `gemini-4-argon` | Deprecated 2026-12-01 | Argon through 2026-12-14; from 2026-12-15 Google serves every request with `gemini-4-carbon` at Carbon rates (same schema and rate limits) | `gemini-4-carbon` (direct replacement) or `gemini-4-neon` (faster, lower per-turn token spend) |
+| `gemini-2.5-pro` | Deprecated; routed since 2026-12-01 | `gemini-3.8-flash` at its rates, but still the pre-Gemini 3 request shape (1,024-token cap, no `thinkingLevel`) | `gemini-3.8-flash` (the default) |
+| `gemini-2.5-flash` | Deprecated; routed since 2026-12-01 | `gemini-3.5-flash-lite` at its rates, with the same pre-Gemini 3 shape (`gemini-2.5-flash-lite` is not deprecated) | `gemini-3.5-flash-lite` |
+| `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` | Retired 2026-11-30 | An error, so enrichment falls back to deterministic-only output | `claude-sonnet-5-5` |
+| `claude-opus-4-5`, `claude-opus-4-5-20251101` | Deprecated; retiring from the Claude API on 2027-01-22 | Opus 4.5 until then | `claude-opus-5-5` |
+| Kimi K2.6, Kimi K2.7 Code | Retiring at the end of December 2026 | K2 until then (`max_tokens`, no `reasoning_effort`) | `kimi-k3.1-pro` |
+
+- Gemini 4 Carbon (and the deprecated Argon) now costs the Standard $4 input, $20 output
+  (including thinking) and $0.20 cached input per 1M tokens: the introductory price
+  ended on 2026-11-30.
+- Carbon spends more thinking tokens per turn than Argon. Enrichment already follows
+  Google's migration advice for Gemini 4 (`thinkingLevel: LOW` for lower latency and no
+  small output cap), so after switching only the client timeout may need attention:
+  raise `LLM_TIMEOUT_SECONDS` if Carbon requests time out. Carbon is paid tier only.
+- Google lists breaking API changes for the deprecated Gemini 2.5 routes; setting the new
+  model id also gives those requests the Gemini 3 shape (`thinkingLevel: LOW`).
 
 ## MCP server (`career-search-mcp`)
 
