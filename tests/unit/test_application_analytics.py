@@ -635,7 +635,7 @@ PATHS: tuple[tuple[ApplicationStage, ...], ...] = (
 )
 
 
-async def test_five_thousand_applications_take_two_queries(
+async def test_five_thousand_applications_take_one_query(
     factory: async_sessionmaker[AsyncSession],
 ) -> None:
     total = 5_000
@@ -705,7 +705,7 @@ async def test_five_thousand_applications_take_two_queries(
 
     assert report.summary.applications == total
     assert [step.reached for step in report.funnel] == [5_000, 4_000, 2_000, 1_000, 1_000]
-    assert len(statements) == 2, statements
+    assert len(statements) == 1, statements
     assert elapsed < 10, f"analytics over {total} applications took {elapsed:.2f}s"
 
 

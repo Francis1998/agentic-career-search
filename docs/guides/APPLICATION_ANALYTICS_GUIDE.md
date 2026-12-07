@@ -407,12 +407,12 @@ application archived after `as_of` is hidden unless `include_archived=true`.
 
 ## Performance
 
-The report costs two queries whatever the number of applications: one for the
-applications in scope with their job and source, one for the events of those
-applications up to `as_of` (served by the `(application_id, sequence)` unique index), then
-one pass in Python. The test suite builds 5,000 applications with up to five stage events
-each and asserts exactly two SQL statements; on a laptop the report takes well under a
-second. No index or table was added.
+The report costs one SQL statement whatever the number of applications: the applications
+in scope with their job, source and events up to `as_of` (outer-joined, served by the
+`(application_id, sequence)` unique index), so everything comes from one snapshot even
+while the tracker is being written to; then one pass in Python. The test suite builds
+5,000 applications with up to five stage events each and asserts exactly one SQL
+statement; on a laptop the report takes about 0.1 s. No index or table was added.
 
 ## Troubleshooting
 

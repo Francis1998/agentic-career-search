@@ -4,8 +4,8 @@ Every number comes from ``applications`` and their append-only ``application_eve
 (the ``tracked`` and ``stage_changed`` entries are each application's stage path), read
 as of an injected ``as_of`` instant: applications tracked later and events recorded
 later are ignored, so a report for a past instant shows what the history said then.
-Two queries load the scope (applications with their job and source, then every event
-of those applications) and one pass over them builds the report; there are no
+One query loads the scope (applications with their job, source and events, so all of it
+comes from one snapshot) and one pass over it builds the report; there are no
 per-application queries. Nothing is stored and nothing is sent anywhere.
 
 Definitions (the user guide has the full table):
@@ -38,8 +38,9 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Application, ApplicationEvent, Job, SourceConfig
@@ -891,7 +892,11 @@ def build_report(
 async def load_histories(
     session: AsyncSession, filters: ApplicationFilters, *, as_of: datetime
 ) -> list[TrackedHistory]:
-    """Load the applications in scope and their stage paths with two queries.
+    """Load the applications in scope and their stage paths with one query.
+
+    The applications, their jobs and sources and their events up to ``as_of`` are read by
+    a single statement (events outer-joined), so they come from one snapshot: a
+    concurrent archive or edit cannot drop the events of an application in scope.
 
     Args:
         session: Active async DB session.
@@ -904,48 +909,47 @@ async def load_histories(
 
     moment = as_utc(as_of)
     conditions = [*build_conditions(filters, now=moment), Application.created_at <= moment]
-    rows = (
-        await session.execute(
-            select(
-                Application.id,
-                Application.job_id,
-                Application.stage,
-                Application.applied_at,
-                Application.created_at,
-                Job.title,
-                Job.company,
-                Job.location,
-                Job.score,
-                Job.salary_currency,
-                SourceConfig.source_type,
-            )
-            .select_from(Application)
-            .join(Job, Job.id == Application.job_id)
-            .outerjoin(SourceConfig, SourceConfig.id == Job.source_config_id)
-            .where(*conditions)
-            .order_by(Application.id.asc())
-        )
-    ).tuples()
-    scope = select(Application.id).join(Job, Job.id == Application.job_id).where(*conditions)
-    events: dict[int, list[tuple[str, str | None, datetime]]] = defaultdict(list)
-    event_rows = await session.execute(
+    rows = await session.execute(
         select(
-            ApplicationEvent.application_id,
+            Application.id,
+            Application.job_id,
+            Application.stage,
+            Application.applied_at,
+            Application.created_at,
+            Job.title,
+            Job.company,
+            Job.location,
+            Job.score,
+            Job.salary_currency,
+            SourceConfig.source_type,
             ApplicationEvent.event_type,
             ApplicationEvent.to_stage,
             ApplicationEvent.created_at,
         )
-        .where(ApplicationEvent.application_id.in_(scope), ApplicationEvent.created_at <= moment)
-        .order_by(ApplicationEvent.application_id.asc(), ApplicationEvent.sequence.asc())
+        .select_from(Application)
+        .join(Job, Job.id == Application.job_id)
+        .outerjoin(SourceConfig, SourceConfig.id == Job.source_config_id)
+        .outerjoin(
+            ApplicationEvent,
+            and_(
+                ApplicationEvent.application_id == Application.id,
+                ApplicationEvent.created_at <= moment,
+            ),
+        )
+        .where(*conditions)
+        .order_by(Application.id.asc(), ApplicationEvent.sequence.asc())
     )
-    for application_id, event_type, to_stage, created_at in event_rows.tuples():
-        events[application_id].append((event_type, to_stage, created_at))
+    grouped: dict[int, tuple[tuple[Any, ...], list[tuple[str, str | None, datetime]]]] = {}
+    for row in rows.tuples():
+        head, event_type, to_stage, event_at = row[:11], row[11], row[12], row[13]
+        _, own = grouped.setdefault(head[0], (head, []))
+        if event_type is not None:
+            own.append((event_type, to_stage, event_at))
     histories: list[TrackedHistory] = []
-    for row in rows:
-        (application_id, job_id, stage, applied_at, created_at, title, company) = row[:7]
-        location, score, salary_currency, source_type = row[7:]
+    for head, own in grouped.values():
+        (application_id, job_id, stage, applied_at, created_at, title, company) = head[:7]
+        location, score, salary_currency, source_type = head[7:]
         created = as_utc(created_at)
-        own = events.get(application_id, [])
         histories.append(
             TrackedHistory(
                 application_id=application_id,
