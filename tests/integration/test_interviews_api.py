@@ -787,3 +787,27 @@ def test_ids_of_deleted_interviews_are_never_reused(client: TestClient) -> None:
 
     assert replacement["id"] == deleted["id"] + 1
     assert deleted_uid not in unfold(client.get("/interviews/calendar.ics").text)
+
+
+def test_a_naive_start_is_read_in_the_zone_another_request_just_set(
+    client: TestClient, before_write: BeforeWrite
+) -> None:
+    application = track(client, ACME)
+    interview = schedule(client, application)
+
+    def move_to_berlin(other: Session) -> None:
+        row = other.get(Interview, interview["id"])
+        assert row is not None
+        row.timezone, row.sequence = "Europe/Berlin", 1
+        changes = {"timezone": {"from": LA, "to": "Europe/Berlin"}}
+        other.add(rival_event(application, 3, "interview_updated", changes=changes))
+
+    before_write(interview_service, move_to_berlin)
+    response = client.patch(
+        f"/interviews/{interview['id']}", json={"starts_at": "2026-12-11T09:00"}
+    )
+
+    assert response.status_code == 200, response.text
+    moved = response.json()
+    assert (moved["timezone"], moved["starts_at"]) == ("Europe/Berlin", "2026-12-11T08:00:00Z")
+    assert moved["local_start"] == "2026-12-11T09:00+01:00"
