@@ -5,7 +5,7 @@
 Offline helper.
 Gap vs Notion/Rippling/Deel sabbatical-travel stipend planners. Distinct from `SabbaticalAccrualGapAdvisor` / `SabbaticalPayRateGapAdvisor`.
 
-Stack: **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Stack: **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

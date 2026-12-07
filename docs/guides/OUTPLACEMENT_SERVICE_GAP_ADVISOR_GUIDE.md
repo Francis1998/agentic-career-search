@@ -5,7 +5,7 @@
 Offline HITL helper for `offered_days` bands.
 Gap vs Right Management/RiseSmart/CareerBuilder outplacement planners. Distinct from `SeverancePackageGapAdvisor` / `SeveranceCobraTopupGapAdvisor`.
 
-Optional polish via **GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon / Kimi K3.1 Pro**.
+Optional polish via **GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon / Kimi K3.1 Pro**.
 
 ## Usage
 

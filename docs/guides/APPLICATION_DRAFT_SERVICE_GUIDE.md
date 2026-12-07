@@ -6,7 +6,7 @@ Generate **human-reviewed** resume bullets and a short cover note from a job
 title, company, and optional search query. Drafts are deterministic templates —
 they never submit applications over HTTP.
 
-Optional LLM polish can later use GPT-6 Astra / Claude Opus 5.5 / Gemini 4 Argon /
+Optional LLM polish can later use GPT-6.2 Astra / Claude Opus 5.5 / Gemini 4 Carbon /
 Kimi K3.1 Pro. The draft generator itself stays network-free and SAFETY-aligned.
 
 ## Why this exists
