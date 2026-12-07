@@ -173,7 +173,8 @@ class TrackedHistory:
         pay_stated: Whether discovery captured a pay range for the job.
         source: Adapter type of the job's source config, if any.
         created_at: When tracking started.
-        applied_at: The application's ``applied_at``.
+        applied_at: The applied date as recorded by the timeline up to ``as_of`` (the
+            ``applied_at`` column for an application without events).
         entries: Stage path up to ``as_of``, oldest first (never empty).
         last_activity_at: Latest timeline event of any kind up to ``as_of``.
     """
@@ -378,6 +379,33 @@ def stage_path(
     return tuple(entries)
 
 
+def recorded_applied_at(events: Iterable[tuple[str, dict[str, Any] | None]]) -> datetime | None:
+    """The applied date the timeline records last, from ``(event_type, changes)`` rows.
+
+    ``tracked`` events hold the starting value (``{"applied_at": "..."}``); later
+    events hold ``{"applied_at": {"from": ..., "to": ...}}`` when it changed. Values that
+    do not parse count as unset.
+
+    Args:
+        events: The application's events up to ``as_of``, in sequence order.
+
+    Returns:
+        The applied date at the last event, or None when none was recorded.
+    """
+
+    value: datetime | None = None
+    for _, changes in events:
+        if not isinstance(changes, dict) or "applied_at" not in changes:
+            continue
+        change = changes["applied_at"]
+        recorded = change.get("to") if isinstance(change, dict) else change
+        try:
+            value = as_utc(datetime.fromisoformat(recorded)) if isinstance(recorded, str) else None
+        except (ValueError, OverflowError):
+            value = None
+    return value
+
+
 def progress(history: TrackedHistory, as_of: datetime) -> Progress:
     """Derive the funnel position, response and outcome of one application.
 
@@ -496,6 +524,8 @@ class _Tally:
 
 
 _Pair = tuple[TrackedHistory, Progress]
+_Event = tuple[str, str | None, datetime, dict[str, Any] | None]
+"""``(event_type, to_stage, created_at, changes)`` of one timeline event."""
 _FIXED_GROUPS: dict[BreakdownDimension, tuple[tuple[str, str], ...]] = {
     BreakdownDimension.SCORE_BAND: (
         ("high", f"high (score >= {HIGH_PRIORITY_MIN_SCORE})"),
@@ -925,6 +955,7 @@ async def load_histories(
             ApplicationEvent.event_type,
             ApplicationEvent.to_stage,
             ApplicationEvent.created_at,
+            ApplicationEvent.changes,
         )
         .select_from(Application)
         .join(Job, Job.id == Application.job_id)
@@ -939,17 +970,21 @@ async def load_histories(
         .where(*conditions)
         .order_by(Application.id.asc(), ApplicationEvent.sequence.asc())
     )
-    grouped: dict[int, tuple[tuple[Any, ...], list[tuple[str, str | None, datetime]]]] = {}
+    grouped: dict[int, tuple[tuple[Any, ...], list[_Event]]] = {}
     for row in rows.tuples():
-        head, event_type, to_stage, event_at = row[:11], row[11], row[12], row[13]
+        head = tuple(row[:11])
         _, own = grouped.setdefault(head[0], (head, []))
-        if event_type is not None:
-            own.append((event_type, to_stage, event_at))
+        if row[11] is not None:
+            own.append((row[11], row[12], row[13], row[14]))
     histories: list[TrackedHistory] = []
     for head, own in grouped.values():
         (application_id, job_id, stage, applied_at, created_at, title, company) = head[:7]
         location, score, salary_currency, source_type = head[7:]
         created = as_utc(created_at)
+        if own:
+            # The applied date as the timeline recorded it up to as_of (a later PATCH
+            # that backdates it does not rewrite a past report).
+            applied_at = recorded_applied_at((event[0], event[3]) for event in own)
         histories.append(
             TrackedHistory(
                 application_id=application_id,
@@ -963,7 +998,8 @@ async def load_histories(
                 created_at=created,
                 applied_at=as_utc(applied_at) if applied_at is not None else None,
                 entries=stage_path(
-                    own, fallback=(_stage(stage) or ApplicationStage.SAVED, created)
+                    (event[:3] for event in own),
+                    fallback=(_stage(stage) or ApplicationStage.SAVED, created),
                 ),
                 last_activity_at=max((as_utc(event[2]) for event in own), default=created),
             )

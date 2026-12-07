@@ -96,14 +96,14 @@ those whose furthest stage is `applied` or later.
 | Offer rate | `summary.offer_rate` | Applied applications that reached `offer` or later | applied |
 | Positive / negative responses | `response.positive`, `.negative` | Reached `interview` or later / rejected without an interview | - |
 | Awaiting | `response.awaiting` | Still in `applied` with no response | - |
-| Days to first response | `response.days_to_first_response` | From `applied_at` (or the moment `applied` was recorded) to the first move out of `applied`; median and p75 | responses with a recorded `applied` visit |
-| Days awaited so far | `response.awaiting_days` | `as_of − applied_at` of the awaiting ones; median and longest | awaiting |
+| Days to first response | `response.days_to_first_response` | From the applied date (`applied_at` as the timeline recorded it at `as_of`, else the moment `applied` was recorded) to the first move out of an `applied` visit into `interview`, `offer`, `accepted` or `rejected`; median and p75 | responses with a recorded `applied` visit |
+| Days awaited so far | `response.awaiting_days` | `as_of` minus the applied date of the awaiting ones; median and longest | awaiting |
 | Time in stage, closed | `time_in_stage[].closed` | Visits that ended: time from entering the stage to the next move; median and p75 | closed visits |
 | Time in stage, open | `time_in_stage[].open` | Visits still running at `as_of`: time so far; median and longest | open visits |
 | Outcomes | `outcomes` | Stage at `as_of`: in progress (`saved` / `applied` / `interview`), `offer_pending`, `accepted`, `rejected` | - |
 | Rejected at | `outcomes.rejected_at` | The stage each rejection left (`unknown` if tracked as `rejected`) | - |
 | Breakdown rates | `breakdowns[].groups[].*_rate` | Response, interview and offer rate within the group | the group's applied |
-| Cohort week | `cohorts.weeks[]` | Applications whose applied date (`applied_at`, else when `applied` or a later stage was first recorded) falls in that ISO week in `timezone`; `furthest_stage` splits them by furthest stage; `tracked` counts applications created that week | the week's applied |
+| Cohort week | `cohorts.weeks[]` | Applications whose applied date (`applied_at` as recorded at `as_of`, else when `applied` or a later stage was first recorded) falls in that ISO week in `timezone`; `furthest_stage` splits them by furthest stage; `tracked` counts applications created that week | the week's applied |
 | Stale | `stale` | Open applications whose stage has not changed for `stale_after_days` days or more; oldest first | - |
 
 Every rate is an object: `numerator`, `denominator` (n), `rate` (`null` when n is 0),
@@ -357,7 +357,8 @@ Follow up, or close them (`PATCH /applications/{id}` with `{"stage": "rejected",
 ### Time travel with `as_of`
 
 `as_of` replays the history: applications tracked later are left out, events recorded
-later are ignored, and "open" durations run to `as_of`. Compare this week with last
+later are ignored (including a later change of `applied_at`: the applied date is the one the
+timeline recorded at `as_of`), and "open" durations run to `as_of`. Compare this week with last
 month: `curl -s "$A?as_of=2026-11-06T00:00:00Z" | jq '.summary'`. The scope filters still
 select by the applications' *current* fields (`archived`, `applied_at`, the job), so an
 application archived after `as_of` is hidden unless `include_archived=true`.
