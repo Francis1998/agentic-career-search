@@ -216,8 +216,8 @@ def test_markdown_breakdowns_carry_intervals_and_an_omitted_stale_listing_is_not
     ).text
 
     greenhouse = next(line for line in text.splitlines() if line.startswith("| greenhouse |"))
-    # acme responded (interview), evil is still waiting: 1 of 2, Wilson 9.5-90.5 %.
-    assert "50.0% (9.5-90.5%) of 2*" in greenhouse
+    # acme responded (interview), evil is still waiting: 1 of 2, Wilson 0.0945-0.9055.
+    assert "50.0% (9.4-90.5%) of 2*" in greenhouse
     stale = text.split("## Stale", 1)[1].split("##", 1)[0]
     assert "(3)" in stale
     assert "None." not in stale

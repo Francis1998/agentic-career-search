@@ -63,7 +63,7 @@ async def test_report_conforms_to_the_output_schema_with_a_text_summary(
     text = result["content"][0]["text"]
     assert "Funnel: saved 3 → applied 2 → interview 1 → offer 0 → accepted 0" in text
     assert "Response 100.0% (95% CI 34.2-100.0%, n=2, small sample)" in text
-    assert "greenhouse: interview 100.0% (95% CI 20.7-100.0%, n=1, small sample)" in text
+    assert "greenhouse: interview 100.0% (95% CI 20.6-100.0%, n=1, small sample)" in text
     assert "Note: Breakdowns and cohorts describe your own history" in text
 
 

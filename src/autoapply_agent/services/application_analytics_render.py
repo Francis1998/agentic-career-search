@@ -217,12 +217,15 @@ def _days_text(value: float | None) -> str:
 
 
 def _group_cell(item: RateRead) -> str:
-    """A compact rate cell for the breakdown tables: ``50.0% of 4*``."""
+    """A compact rate cell for the breakdown tables: ``50.0% (9.4-90.5%) of 2*``."""
 
-    if item.rate is None:
+    if item.rate is None or item.ci_low is None or item.ci_high is None:
         return "-"
     marker = "*" if item.small_sample else ""
-    return f"{percent(item.rate)} of {item.denominator}{marker}"
+    return (
+        f"{percent(item.rate)} ({item.ci_low * 100:.1f}-{item.ci_high * 100:.1f}%) of "
+        f"{item.denominator}{marker}"
+    )
 
 
 def render_analytics_markdown(report: ApplicationAnalyticsRead) -> str:
@@ -311,7 +314,8 @@ def render_analytics_markdown(report: ApplicationAnalyticsRead) -> str:
             )
     lines += [
         "",
-        f"\\* fewer than {SMALL_SAMPLE_MIN_N} applied applications in the group.",
+        f"Rates are over the group's applied applications, with the Wilson 95% interval; "
+        f"\\* marks fewer than {SMALL_SAMPLE_MIN_N}.",
         "",
         f"## Weekly cohorts (ISO weeks, {report.timezone})",
         "",
@@ -368,9 +372,9 @@ def render_analytics_text(report: ApplicationAnalyticsRead) -> str:
         if breakdown.dimension.value not in ("source", "score_band"):
             continue
         groups = "; ".join(
-            f"{group.label}: interview {_group_cell(group.interview_rate)}"
+            f"{group.label}: interview {rate_text(group.interview_rate)}"
             for group in breakdown.groups
-            if group.applications
+            if group.applied
         )
         lines.append(f"By {breakdown.dimension.value.replace('_', ' ')}: {groups or 'none'}")
     stale = report.stale
