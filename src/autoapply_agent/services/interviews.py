@@ -120,6 +120,20 @@ class LocalTimeError(ValueError):
     """A local start time does not exist in its time zone (a daylight-saving gap)."""
 
 
+class StartTimeError(ValueError):
+    """A requested start that cannot be stored (answered with a ``422``).
+
+    Attributes:
+        field: The request field at fault (``starts_at`` or ``timezone``).
+        error_type: Stable error type (``local_time_nonexistent``, ``starts_at_range`` ...).
+    """
+
+    def __init__(self, field: str, error_type: str, message: str) -> None:
+        self.field = field
+        self.error_type = error_type
+        super().__init__(message)
+
+
 class OutcomeStatusError(ValueError):
     """The interview's outcome cannot be recorded with its status (see :func:`outcome_problem`)."""
 
@@ -214,6 +228,42 @@ def resolve_start(value: datetime, zone: ZoneInfo) -> datetime:
         raise LocalTimeError(
             f"{value.replace(tzinfo=None).isoformat(timespec='minutes')} does not exist in "
             f"{zone.key} (clocks spring forward); pick another time or give a UTC offset"
+        )
+    return instant
+
+
+def checked_start(value: datetime, zone_name: str, *, now: datetime) -> datetime:
+    """Resolve a requested start in ``zone_name`` (see :func:`resolve_start`) and bound it.
+
+    Args:
+        value: Requested start (with or without a UTC offset).
+        zone_name: IANA zone a start without an offset is read in.
+        now: Current time (the latest start is ``now`` + :data:`MAX_START_AHEAD`).
+
+    Returns:
+        The start as an aware UTC instant.
+
+    Raises:
+        StartTimeError: For an unknown zone, a skipped local time or an out-of-range start.
+    """
+
+    try:
+        zone = load_zone(zone_name)
+    except CronError as exc:
+        raise StartTimeError("timezone", "timezone_invalid", str(exc)) from None
+    try:
+        instant = resolve_start(value, zone)
+    except LocalTimeError as exc:
+        raise StartTimeError("starts_at", "local_time_nonexistent", str(exc)) from None
+    except OverflowError:
+        raise StartTimeError(
+            "starts_at", "datetime_utc_range", "Datetime is outside the supported range"
+        ) from None
+    if instant < EARLIEST_START or instant > as_utc(now) + MAX_START_AHEAD:
+        raise StartTimeError(
+            "starts_at",
+            "starts_at_range",
+            f"starts_at must be between 2000-01-01 and {MAX_START_AHEAD.days} days from now",
         )
     return instant
 
@@ -632,7 +682,8 @@ async def update_interview(
         session: Active async DB session.
         interview: Interview to update.
         application: Its application.
-        values: Validated sent fields (``starts_at`` already resolved to UTC).
+        values: Validated sent fields; a ``starts_at`` without an offset is read in the
+            sent ``timezone``, else in the interview's zone as re-read here.
         now: Current time.
 
     Returns:
@@ -640,6 +691,7 @@ async def update_interview(
 
     Raises:
         InterviewNotFoundError: If another request deleted the interview meanwhile.
+        StartTimeError: If ``starts_at`` cannot be stored.
         OutcomeStatusError: If the resulting outcome does not fit the resulting status.
         InterviewerNotFoundError: If an interviewer id does not exist.
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
@@ -648,6 +700,10 @@ async def update_interview(
 
     revision = await begin_application_write(session, application)
     await _reload_interview(session, interview)
+    if "starts_at" in values:
+        # Read the zone only now: it is the one the revision taken above describes.
+        zone_name = values.get("timezone") or interview.timezone
+        values = {**values, "starts_at": checked_start(values["starts_at"], zone_name, now=now)}
     problem = outcome_problem(
         InterviewStatus(values.get("status", interview.status)),
         InterviewOutcome(values.get("outcome", interview.outcome)),

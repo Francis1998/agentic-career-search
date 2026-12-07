@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,20 +42,18 @@ from autoapply_agent.services.interview_export import (
     render_interviews_json,
 )
 from autoapply_agent.services.interviews import (
-    EARLIEST_START,
-    MAX_START_AHEAD,
     MAX_WINDOW_DAYS,
     InterviewerNotFoundError,
     InterviewFilters,
     InterviewNotFoundError,
     InterviewRecord,
     InterviewWhen,
-    LocalTimeError,
     OutcomeStatusError,
+    StartTimeError,
+    checked_start,
     delete_interview,
     get_interview,
     list_interviews,
-    resolve_start,
     schedule_interview,
     update_interview,
 )
@@ -146,28 +144,13 @@ class InterviewQuery:
         )
 
 
-def _resolve_start(value: datetime, timezone: str, now: datetime) -> datetime:
-    """The requested start as UTC, or a ``422`` on ``starts_at`` (or ``timezone``)."""
+def _start_invalid(exc: StartTimeError, value: datetime | None, timezone: str) -> NoReturn:
+    """Raise the ``422`` of a start that cannot be stored."""
 
-    location = ("body", "starts_at")
-    try:
-        zone = load_zone(timezone)
-    except CronError as exc:
-        invalid(("body", "timezone"), "timezone_invalid", str(exc), timezone)
-    try:
-        instant = resolve_start(value, zone)
-    except LocalTimeError as exc:
-        invalid(location, "local_time_nonexistent", str(exc), value.isoformat())
-    except OverflowError:
-        invalid(location, "datetime_utc_range", "Datetime is outside the supported range", None)
-    if instant < EARLIEST_START or instant > now + MAX_START_AHEAD:
-        invalid(
-            location,
-            "starts_at_range",
-            f"starts_at must be between 2000-01-01 and {MAX_START_AHEAD.days} days from now",
-            value.isoformat(),
-        )
-    return instant
+    if exc.field == "timezone":
+        invalid(("body", "timezone"), exc.error_type, str(exc), timezone)
+    shown = value.isoformat() if value is not None else None
+    invalid(("body", "starts_at"), exc.error_type, str(exc), shown)
 
 
 async def _load_interview(session: AsyncSession, interview_id: int) -> InterviewRecord:
@@ -236,7 +219,10 @@ async def create_interview(
     now = clock()
     application, _ = await load_application(session, application_id)
     values = payload.model_dump()
-    values["starts_at"] = _resolve_start(payload.starts_at, payload.timezone, now)
+    try:
+        values["starts_at"] = checked_start(payload.starts_at, payload.timezone, now=now)
+    except StartTimeError as exc:
+        _start_invalid(exc, payload.starts_at, payload.timezone)
     try:
         async with commit_or_conflict(session):
             interview, _, event = await schedule_interview(session, application, values, now=now)
@@ -481,14 +467,14 @@ async def update_interview_entry(
     now = clock()
     record = await _load_interview(session, interview_id)
     values = payload.values()
-    if "starts_at" in values:
-        zone = values.get("timezone") or record.interview.timezone
-        values["starts_at"] = _resolve_start(values["starts_at"], zone, now)
     try:
         async with commit_or_conflict(session):
             _, event = await update_interview(
                 session, record.interview, record.application, values, now=now
             )
+    except StartTimeError as exc:
+        await session.rollback()
+        _start_invalid(exc, payload.starts_at, payload.timezone or record.interview.timezone)
     except OutcomeStatusError as exc:
         await session.rollback()
         invalid(("body",), "interview_outcome_status", str(exc), None)
