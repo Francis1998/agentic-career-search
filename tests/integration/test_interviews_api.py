@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -697,7 +698,24 @@ def unfold(body: str) -> str:
     return body.replace("\r\n ", "")
 
 
-def test_calendar_feed_folds_escapes_and_keeps_uids_stable(client: TestClient) -> None:
+def uids_by_interview(body: str) -> dict[int, str]:
+    """Each event's UID keyed by the interview its description links to (order-free)."""
+
+    uids: dict[int, str] = {}
+    for event in unfold(body).split("BEGIN:VEVENT")[1:]:
+        uid = next(line for line in event.split("\r\n") if line.startswith("UID:"))
+        link = re.search(r"Interview: http://testserver/interviews/(\d+)", event)
+        assert link is not None
+        uids[int(link.group(1))] = uid
+    return uids
+
+
+def test_calendar_feed_folds_escapes_and_keeps_uids_stable(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    # Between the two rounds: the reschedule below moves the first one from past to
+    # upcoming, so the nearest-first feed lists the events in another order afterwards.
+    pin_now(datetime(2026, 12, 10, 19, 0, tzinfo=UTC))
     application = track(client, ACME, notes="private application notes")
     sam = contact(client, "Sam Lee", email="sam@acme.example", phone="+1 415 867 5309")
     created = schedule(
@@ -736,9 +754,10 @@ def test_calendar_feed_folds_escapes_and_keeps_uids_stable(client: TestClient) -
     assert "STATUS:CANCELLED" in cancelled and "TRANSP:TRANSPARENT" in cancelled
     for private in ("secret interview notes", "private application notes", "sam@acme", "867"):
         assert private not in unfolded
-    uid = [line for line in unfold(before.text).split("\r\n") if line.startswith("UID:")]
-    assert uid == [line for line in unfolded.split("\r\n") if line.startswith("UID:")]
-    assert len(set(uid)) == 2
+    uids = uids_by_interview(before.text)
+    assert uids_by_interview(after.text) == uids
+    assert set(uids) == {created["id"], called_off["id"]}
+    assert len(set(uids.values())) == 2
     assert f"/interviews/{called_off['id']}" in cancelled
 
 
