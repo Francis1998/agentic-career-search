@@ -235,3 +235,35 @@ def test_fire_search_stops_at_the_end_of_the_calendar() -> None:
     fires = list(parse_cron("@daily").iter_fires(late, LOS_ANGELES))
 
     assert [fire.date().isoformat() for fire in fires] == ["9999-12-30", "9999-12-31"]
+
+
+@pytest.mark.parametrize(
+    ("zone_name", "expected"),
+    [
+        ("UTC", "0001-01-02T00:00:00+00:00"),
+        # Local mean time: the year's first midnight in Los Angeles is 07:52:58 UTC, ...
+        ("America/Los_Angeles", "0001-01-01T07:52:58+00:00"),
+        # ... while Tokyo (UTC+09:18:59) is already past it, so its next midnight counts.
+        ("Asia/Tokyo", "0001-01-01T14:41:01+00:00"),
+    ],
+)
+def test_fire_search_starts_at_the_beginning_of_the_calendar(zone_name: str, expected: str) -> None:
+    # The first instant of the calendar: Go's zero time.Time, .NET's DateTime.MinValue.
+    first = datetime(1, 1, 1, tzinfo=UTC)
+
+    fire = parse_cron("@daily").next_fire(first, load_zone(zone_name))
+
+    assert fire == datetime.fromisoformat(expected)
+
+
+def test_inclusive_fire_search_counts_the_first_instant_of_the_calendar() -> None:
+    first = datetime(1, 1, 1, tzinfo=UTC)
+
+    assert parse_cron("@yearly").next_fire(first, load_zone("UTC"), inclusive=True) == first
+
+
+def test_fire_search_after_the_last_local_day_of_the_calendar_finds_nothing() -> None:
+    # 23:00 UTC on 31 December 9999 is already 10000-01-01 08:00 in Tokyo.
+    late = datetime(9999, 12, 31, 23, tzinfo=UTC)
+
+    assert parse_cron("@daily").next_fire(late, load_zone("Asia/Tokyo")) is None
