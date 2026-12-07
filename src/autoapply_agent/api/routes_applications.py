@@ -45,6 +45,7 @@ from autoapply_agent.schemas.applications import (
     BoardColumnRead,
 )
 from autoapply_agent.services.application_analytics import (
+    AS_OF_RANGE_ERROR,
     DEFAULT_BREAKDOWN_TOP,
     DEFAULT_COHORT_WEEKS,
     DEFAULT_STALE_AFTER_DAYS,
@@ -55,6 +56,7 @@ from autoapply_agent.services.application_analytics import (
     MAX_STALE_LIMIT,
     AnalyticsOptions,
     application_analytics,
+    as_of_in_range,
 )
 from autoapply_agent.services.application_analytics_render import (
     render_analytics_csv,
@@ -528,8 +530,8 @@ async def get_application_analytics(
     filters: ApplicationFilters = Depends(get_scope_filters),
     as_of: datetime | None = Query(
         default=None,
-        description="Count the history up to this instant (ISO-8601; naive means UTC). "
-        "Defaults to now.",
+        description="Count the history up to this instant (ISO-8601; naive means UTC; "
+        "1900-01-01 to 9999-01-01). Defaults to now.",
     ),
     timezone: str = Query(
         default="UTC",
@@ -589,8 +591,8 @@ async def get_application_analytics(
         The report, or a CSV / Markdown response.
 
     Raises:
-        RequestValidationError: If ``as_of`` is outside the UTC range or ``timezone`` is
-            not an IANA time zone.
+        RequestValidationError: If ``as_of`` is outside 1900-01-01 .. 9999-01-01 UTC or
+            ``timezone`` is not an IANA time zone.
     """
 
     try:
@@ -598,8 +600,11 @@ async def get_application_analytics(
     except CronError as exc:
         raise _query_error("timezone", "value_error", str(exc), timezone) from None
     now = utc_now()
+    reference = _utc_query("as_of", as_of) or now
+    if as_of is not None and not as_of_in_range(reference):
+        raise _query_error("as_of", "value_error", AS_OF_RANGE_ERROR, as_of.isoformat())
     options = AnalyticsOptions(
-        as_of=_utc_query("as_of", as_of) or now,
+        as_of=reference,
         timezone=timezone,
         stale_after_days=stale_after_days,
         weeks=weeks,

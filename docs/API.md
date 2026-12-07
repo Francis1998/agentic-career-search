@@ -146,7 +146,7 @@ offset are UTC. Errors are `{"detail": ...}`.
   outcomes and the stage each rejection left, breakdowns by `source`, `company`,
   `score_band`, `remote` and `pay_range`, weekly ISO-week cohorts, stale applications and
   `caveats`. Scope filters `company`, `q`, `source`, `source_config_id`, `applied_after`,
-  `applied_before`, `include_archived`; plus `as_of` (default now), `timezone` (IANA,
+  `applied_before`, `include_archived`; plus `as_of` (default now; 1900-01-01 to 9999-01-01 UTC), `timezone` (IANA,
   default `UTC`), `stale_after_days` (1–365, default 14), `weeks` (1–104, default 12),
   `top` (1–100, default 10), `stale_limit` (0–200, default 20) and
   `format=json|csv|markdown` (tidy CSV-injection-safe attachment, or `text/markdown`);

@@ -36,7 +36,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 
 from sqlalchemy import select
@@ -115,6 +115,10 @@ DEFAULT_BREAKDOWN_TOP = 10
 MAX_BREAKDOWN_TOP = 100
 DEFAULT_STALE_LIMIT = 20
 MAX_STALE_LIMIT = 200
+MIN_AS_OF = datetime(1900, 1, 1, tzinfo=UTC)
+MAX_AS_OF = datetime(9999, 1, 1, tzinfo=UTC)
+"""``as_of`` bounds: the cohort weeks and local times stay inside ``datetime``'s range."""
+AS_OF_RANGE_ERROR = "as_of must be between 1900-01-01T00:00:00Z and 9999-01-01T00:00:00Z"
 UNKNOWN_GROUP = "(unknown)"
 """Group key of applications whose job has no company or source (never a real key)."""
 
@@ -213,6 +217,12 @@ class Progress:
 # ---------------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------------
+
+
+def as_of_in_range(as_of: datetime) -> bool:
+    """Whether ``as_of`` (naive means UTC) lies within :data:`MIN_AS_OF` .. :data:`MAX_AS_OF`."""
+
+    return MIN_AS_OF <= as_utc(as_of) <= MAX_AS_OF
 
 
 def wilson_interval(successes: int, trials: int, z: float = WILSON_Z) -> tuple[float, float] | None:

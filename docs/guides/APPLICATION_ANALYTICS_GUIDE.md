@@ -138,7 +138,7 @@ Breakdown groups:
 | `applied_after` | - | ISO-8601 date or date-time | `applied_at` at or after it (naive = UTC); applications without `applied_at` are left out |
 | `applied_before` | - | later than `applied_after` | `applied_at` before it |
 | `include_archived` | `false` | | Include archived applications |
-| `as_of` | now | ISO-8601 | Count the history up to this instant (see [as_of](#time-travel-with-as_of)) |
+| `as_of` | now | ISO-8601, 1900-01-01 – 9999-01-01 UTC | Count the history up to this instant (see [as_of](#time-travel-with-as_of)) |
 | `timezone` | `UTC` | IANA name, ≤ 64 chars | Zone of the weekly cohorts (ISO weeks start on Monday there) |
 | `stale_after_days` | 14 | 1 – 365 | Days without a stage change that make an open application stale |
 | `weeks` | 12 | 1 – 104 | Most recent ISO weeks in the cohort table (empty weeks included) |
@@ -159,6 +159,7 @@ Errors use FastAPI's shape, `{"detail": [{"type", "loc", "msg", "input"}]}` with
 | Unknown time zone | `["query", "timezone"]` | `value_error` |
 | `applied_before` not later than `applied_after` | `["query", "applied_before"]` | `value_error` |
 | A date-time outside the UTC range (e.g. `9999-12-31T23:59:59-01:00`) | the parameter | `datetime_utc_range` |
+| `as_of` before 1900-01-01 or after 9999-01-01 UTC | `["query", "as_of"]` | `value_error` |
 | Unknown `source`, out-of-range number, unknown `format` | the parameter | FastAPI's own |
 
 Response (`format=json`, abridged from the demo):

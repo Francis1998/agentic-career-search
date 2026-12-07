@@ -55,6 +55,7 @@ from autoapply_agent.services.agent_decision import (
     priority_tier_for_score,
 )
 from autoapply_agent.services.application_analytics import (
+    AS_OF_RANGE_ERROR,
     DEFAULT_BREAKDOWN_TOP,
     DEFAULT_COHORT_WEEKS,
     DEFAULT_STALE_AFTER_DAYS,
@@ -66,6 +67,7 @@ from autoapply_agent.services.application_analytics import (
     SMALL_SAMPLE_MIN_N,
     AnalyticsOptions,
     application_analytics,
+    as_of_in_range,
 )
 from autoapply_agent.services.application_analytics_render import render_analytics_text
 from autoapply_agent.services.application_stages import PIPELINE_ORDER, ApplicationStage
@@ -1165,8 +1167,11 @@ async def _application_analytics(session: AsyncSession, arguments: dict[str, Any
         raise ToolError(
             "timezone must be an IANA time zone name such as America/Los_Angeles."
         ) from None
+    as_of = _instant_argument(arguments, "as_of")
+    if as_of is not None and not as_of_in_range(as_of):
+        raise ToolError(f"{AS_OF_RANGE_ERROR}.")
     options = AnalyticsOptions(
-        as_of=_instant_argument(arguments, "as_of") or utc_now(),
+        as_of=as_of or utc_now(),
         timezone=timezone,
         stale_after_days=_int_argument(arguments, "stale_after_days", DEFAULT_STALE_AFTER_DAYS),
         weeks=_int_argument(arguments, "weeks", DEFAULT_COHORT_WEEKS),
@@ -2021,7 +2026,8 @@ _ANALYTICS_INPUT: dict[str, Any] = {
             "type": "string",
             "format": "date-time",
             "maxLength": 64,
-            "description": "Count the history up to this instant (ISO-8601; default now).",
+            "description": "Count the history up to this instant (ISO-8601, 1900-01-01 to "
+            "9999-01-01 UTC; default now).",
         },
         "timezone": {
             "type": "string",
