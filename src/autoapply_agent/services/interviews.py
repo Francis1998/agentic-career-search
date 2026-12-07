@@ -116,6 +116,10 @@ class LocalTimeError(ValueError):
     """A local start time does not exist in its time zone (a daylight-saving gap)."""
 
 
+class OutcomeStatusError(ValueError):
+    """The interview's outcome cannot be recorded with its status (see :func:`outcome_problem`)."""
+
+
 @dataclass(slots=True, frozen=True)
 class StageSuggestion:
     """A stage move the interview suggests; the tracker never performs it on its own.
@@ -615,6 +619,7 @@ async def update_interview(
         The interviewers after the update and the event (None when nothing recorded).
 
     Raises:
+        OutcomeStatusError: If the resulting outcome does not fit the resulting status.
         InterviewerNotFoundError: If an interviewer id does not exist.
         sqlalchemy.exc.IntegrityError: When flushed, if another request changed the
             application meanwhile.
@@ -622,6 +627,12 @@ async def update_interview(
 
     revision = await begin_application_write(session, application)
     await session.refresh(interview)
+    problem = outcome_problem(
+        InterviewStatus(values.get("status", interview.status)),
+        InterviewOutcome(values.get("outcome", interview.outcome)),
+    )
+    if problem is not None:
+        raise OutcomeStatusError(problem)
     current = (await interviewers_of(session, [interview.id])).get(interview.id, [])
     contacts = current
     changes: dict[str, Any] = {}

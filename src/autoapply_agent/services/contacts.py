@@ -84,11 +84,12 @@ class ContactInUseError(Exception):
         if applications:
             uses.append(f"linked to {applications} application{'s' if applications > 1 else ''}")
         if interviews:
-            uses.append(f"an interviewer on {interviews} interview{'s' if interviews > 1 else ''}")
+            uses.append(
+                f"listed as an interviewer on {interviews} interview{'s' if interviews > 1 else ''}"
+            )
         super().__init__(
-            f"contact {contact_id} is still {' and '.join(uses)}; unlink it first "
-            "(DELETE /applications/{id}/contacts/{contact_id}, or PATCH the interviews' "
-            "interviewer_contact_ids)"
+            f"contact {contact_id} is still {' and '.join(uses)}; unlink it from those "
+            "applications and remove it from those interviews' interviewer_contact_ids first"
         )
 
 

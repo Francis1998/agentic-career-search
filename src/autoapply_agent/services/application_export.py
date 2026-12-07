@@ -164,7 +164,7 @@ def ics_datetime(value: datetime) -> str:
     )
 
 
-def _uri(value: str | None) -> str | None:
+def ics_uri(value: str | None) -> str | None:
     """Return an http(s) URL that is safe as a raw URI property value, else None."""
 
     link = safe_http_url(value)
@@ -222,7 +222,7 @@ def render_follow_up_calendar(
         description = [f"Stage: {application.stage}"]
         if application.applied_at is not None:
             description.append(f"Applied: {rfc3339(application.applied_at)}")
-        posting = _uri(job.url)
+        posting = ics_uri(job.url)
         if posting is not None:
             description.append(f"Posting: {posting}")
         description.append(f"Application: {link}")
