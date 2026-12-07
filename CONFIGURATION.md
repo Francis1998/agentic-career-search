@@ -79,6 +79,7 @@ LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=kimi
 KIMI_API_KEY=your_key_here
 KIMI_MODEL=kimi-k3.1-pro
+# KIMI_MODEL=kimi-k3.1-pro-highspeed   # higher-throughput variant
 KIMI_BASE_URL=https://api.moonshot.ai/v1
 ```
 
@@ -100,12 +101,18 @@ LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=gpt
 OPENAI_API_KEY=your_key_here
 OPENAI_MODEL=gpt-6-luna
+# OPENAI_MODEL=gpt-6.1-terra   # alternative for low-latency enrichment
 # OPENAI_MODEL=gpt-6.2-sol   # OpenAI's everyday model; the effort below is then sent as low
 OPENAI_REASONING_EFFORT=none
 OPENAI_BASE_URL=https://api.openai.com/v1
 ```
 
 ## Newest models (verified 2026-12-06)
+
+For model availability, see the [OpenAI](https://developers.openai.com/api/docs/models),
+[Anthropic](https://platform.claude.com/docs/en/models/overview),
+[Google](https://aistudio.google.com/docs/models) and
+[Moonshot](https://platform.kimi.ai/docs/api/models-overview.md) catalogs.
 
 Released after the 2026-11-12 line-up; none of them is a default, and all three are
 still current on 2026-12-06. Values from the

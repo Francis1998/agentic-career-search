@@ -9,7 +9,8 @@ and a duplicate-free re-run.
 Suppose you're reviewing a remote backend search but your strongest skills are on the
 platform side. Is the best keyword hit also the best skill match? Use three fictional
 roles in [one JSON-LD page](../../examples/discovery/board.html) and a one-sentence
-synthetic profile. From the repository root:
+synthetic profile. [Read the terminal transcript behind the homepage GIF](OFFLINE_DISCOVERY_DEMO_TRANSCRIPT.txt)
+or replay it from the repository root:
 
 ```bash
 uv sync --extra dev --frozen
@@ -338,8 +339,8 @@ worker stops at its next checkpoint, before the next source or job.
 
 To add a short model-written assessment to each decision trace (under
 `raw.llm_enrichment`, with an `agent.llm_enrichment` event), set a provider before
-starting the API. The defaults track the current model line-ups; see the README's
-*LLM enrichment* section.
+starting the API. See the [provider profiles](../../CONFIGURATION.md#recommended-profiles)
+for defaults and request settings.
 
 ```env
 LLM_ENABLE_ENRICHMENT=true

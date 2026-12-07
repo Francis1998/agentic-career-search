@@ -1,0 +1,14 @@
+$ uv run --offline --frozen python scripts/demo_discovery.py
+Trace: .automation/discovery-demo/dbbed3a9ff794b83a3d89144e3d8576c/trace.json
+Database: .automation/discovery-demo/dbbed3a9ff794b83a3d89144e3d8576c/discovery.db
+Events: run.created → run.started → source.started → agent.decision → agent.decision → agent.decision → source.completed → run.completed
+
+Discovery: remote python backend engineer
+0.8739  high    Python Backend Engineer  [backend, engineer, python, remote]
+0.7212  medium  Platform Engineer (Kubernetes)  [engineer, remote]
+0.5172  low     Payroll Analyst (Excel)  [(none)]
+
+Skill coverage: Python, Kubernetes and platform engineering.
+1.0000  Platform Engineer (Kubernetes) — Matches 2 of 2 skills in this posting: platform engineering, kubernetes.
+0.5000  Python Backend Engineer — Matches 1 of 2 skills in this posting: python. Missing: backend development.
+0.0000  Payroll Analyst (Excel) — Matches none of the 1 skill in this posting. Missing: excel.

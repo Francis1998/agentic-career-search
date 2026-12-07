@@ -33,6 +33,7 @@ TERMINAL_FONT_CANDIDATES: tuple[Path, ...] = (
     Path("/System/Library/Fonts/Monaco.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
     Path("/usr/share/fonts/dejavu/DejaVuSansMono.ttf"),
+    Path("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
 )
 TERMINAL_BACKGROUND = (13, 17, 23)
 TERMINAL_BAR = (33, 38, 45)
@@ -73,6 +74,8 @@ class TranscriptDeck:
         pause_before: Output-line prefixes that get a reading pause before them.
         columns: Terminal width in characters (long lines wrap).
         rows: Visible terminal rows (the view scrolls).
+        panels: Optional (paragraph prefix, hold in milliseconds) pairs. Show the
+            command and one captured output paragraph per frame instead of scrolling.
     """
 
     output_filename: str
@@ -82,6 +85,7 @@ class TranscriptDeck:
     pause_before: tuple[str, ...] = ()
     columns: int = 120
     rows: int = 32
+    panels: tuple[tuple[str, int], ...] = ()
 
 
 def _load_font(font_path: Path, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -196,6 +200,16 @@ def _transcript_decks() -> Sequence[TranscriptDeck]:
 
     return (
         TranscriptDeck(
+            output_filename="offline-discovery.gif",
+            transcript=Path("docs/guides/OFFLINE_DISCOVERY_DEMO_TRANSCRIPT.txt"),
+            title="agentic-career-search / offline discovery",
+            highlights=tuple(
+                (label, (121, 192, 255)) for label in ("Discovery:", "Skill coverage:", "Events:")
+            ),
+            rows=10,
+            panels=(("Discovery:", 4500), ("Skill coverage:", 6500), ("Trace:", 4500)),
+        ),
+        TranscriptDeck(
             output_filename="mcp-server.gif",
             transcript=Path("docs/guides/MCP_SERVER_DEMO_TRANSCRIPT.txt"),
             title="agentic-career-search: read-only MCP server (stdio, JSON-RPC)",
@@ -292,7 +306,7 @@ def _terminal_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for candidate in TERMINAL_FONT_CANDIDATES:
         if candidate.exists():
             return ImageFont.truetype(str(candidate), size=size)
-    return ImageFont.load_default()
+    return ImageFont.load_default(size=size)
 
 
 def _terminal_rows(lines: Sequence[str], columns: int) -> list[tuple[str, str, bool]]:
@@ -318,12 +332,12 @@ def _render_transcript_gif(deck: TranscriptDeck, output_path: Path) -> None:
     """Render one terminal replay GIF from a captured transcript."""
 
     lines = (REPOSITORY_ROOT / deck.transcript).read_text(encoding="utf-8").splitlines()
-    font = _terminal_font(15)
+    font_size, width = (19, 936) if deck.panels else (15, WIDTH)
+    font = _terminal_font(font_size)
     char_width = font.getlength("M")
-    line_height = 21
+    line_height = font_size + 6
     padding = 16
     bar_height = 30
-    width = WIDTH
     height = bar_height + 2 * padding + line_height * deck.rows
     columns = min(deck.columns, int((width - 2 * padding) // char_width))
     # Each row keeps the colour of the line it belongs to (wrapped rows included).
@@ -339,14 +353,16 @@ def _render_transcript_gif(deck: TranscriptDeck, output_path: Path) -> None:
             )
         coloured.append(("prompt" if kind == "cmd" and not wrapped else "text", text, fill))
 
-    def draw(shown: Sequence[tuple[str, str, tuple[int, int, int]]]) -> Image.Image:
+    def draw(
+        shown: Sequence[tuple[str, str, tuple[int, int, int]]], title: str = deck.title
+    ) -> Image.Image:
         image = Image.new("RGB", (width, height), TERMINAL_BACKGROUND)
         canvas = ImageDraw.Draw(image)
         canvas.rectangle((0, 0, width, bar_height), fill=TERMINAL_BAR)
         for index, dot in enumerate(TERMINAL_DOTS):
             left = 14 + index * 20
             canvas.ellipse((left, 10, left + 11, 21), fill=dot)
-        canvas.text((80, 7), deck.title, font=font, fill=TERMINAL_TITLE)
+        canvas.text((80, 7), title, font=font, fill=TERMINAL_TITLE)
         top = bar_height + padding
         for style, text, row_fill in shown:
             if style == "prompt":
@@ -357,8 +373,8 @@ def _render_transcript_gif(deck: TranscriptDeck, output_path: Path) -> None:
             top += line_height
         return image
 
-    frames: list[Image.Image] = [draw([])]
-    durations: list[int] = [700]
+    frames: list[Image.Image] = []
+    durations: list[int] = []
     printed: list[tuple[str, str, tuple[int, int, int]]] = []
     first_row = 0
 
@@ -374,22 +390,41 @@ def _render_transcript_gif(deck: TranscriptDeck, output_path: Path) -> None:
             first_row = max(first_row + deck.rows // 2, len(printed) + 1 - deck.rows)
         return [*printed[first_row:], row]
 
-    for style, text, row_fill in coloured:
-        if style == "prompt":
-            body = text[2:]
-            step = max(1, len(body) // 8)
-            for end in range(step, len(body), step):
-                frames.append(draw(show((style, "$ " + body[:end], row_fill))))
-                durations.append(45)
-            frames.append(draw(show((style, text, row_fill))))
-            durations.append(500)
-        else:
-            if text.startswith(deck.pause_before):
-                durations[-1] += 800
-            frames.append(draw(show((style, text, row_fill))))
-            durations.append(90)
-        printed.append((style, text, row_fill))
-    durations[-1] = 5000
+    if deck.panels:
+        if not lines or not lines[0].startswith("$ "):
+            raise ValueError(f"{deck.transcript}: expected the recorded command on the first line")
+        command = coloured[: len(_terminal_rows(lines[:1], columns))]
+        for page, (prefix, hold) in enumerate(deck.panels, 1):
+            start = next((i for i, row in enumerate(coloured) if row[1].startswith(prefix)), None)
+            if start is None:
+                raise ValueError(f"{deck.transcript}: missing {prefix!r} output")
+            end = next(
+                (i for i in range(start, len(coloured)) if not coloured[i][1]), len(coloured)
+            )
+            paragraph = [*command, ("text", "", TERMINAL_TEXT), *coloured[start:end]]
+            if len(paragraph) > deck.rows:
+                raise ValueError(f"{deck.transcript}: {prefix} panel would clip its output")
+            frames.append(draw(paragraph, f"{deck.title}   {page}/{len(deck.panels)}"))
+            durations.append(hold)
+    else:
+        frames.append(draw([]))
+        durations.append(700)
+        for style, text, row_fill in coloured:
+            if style == "prompt":
+                body = text[2:]
+                step = max(1, len(body) // 8)
+                for end in range(step, len(body), step):
+                    frames.append(draw(show((style, "$ " + body[:end], row_fill))))
+                    durations.append(45)
+                frames.append(draw(show((style, text, row_fill))))
+                durations.append(500)
+            else:
+                if text.startswith(deck.pause_before):
+                    durations[-1] += 800
+                frames.append(draw(show((style, text, row_fill))))
+                durations.append(90)
+            printed.append((style, text, row_fill))
+        durations[-1] = 5000
 
     # One shared palette keeps colours stable and lets Pillow store only frame deltas.
     # Solid swatches guarantee every UI colour a palette entry, however rare it is.

@@ -34,8 +34,26 @@ uv run pytest -q
   catalog row (and GIF) there. The README stays focused on the core product.
 - **Source adapters** get a row in [docs/SUPPORTED_SOURCES.md](docs/SUPPORTED_SOURCES.md)
   and a guide whose demo GIF is rendered from the adapter (see below).
-- Describe the current model stack only (see the README's *LLM enrichment* section);
+- Describe the current model stack only (see [Configuration](CONFIGURATION.md));
   don't advertise retired models.
+
+## Refreshing the homepage replay
+
+The homepage GIF shows three paragraphs from one offline run: query ranking, skill
+coverage and saved evidence. The [text transcript](docs/guides/OFFLINE_DISCOVERY_DEMO_TRANSCRIPT.txt)
+keeps the command and its stdout in the original order. From the repo root:
+
+```bash
+uv sync --extra dev --frozen
+{
+  printf '%s\n' '$ uv run --offline --frozen python scripts/demo_discovery.py'
+  uv run --offline --frozen python scripts/demo_discovery.py
+} > docs/guides/OFFLINE_DISCOVERY_DEMO_TRANSCRIPT.txt &&
+  uv run --offline --frozen python scripts/generate_demo_gif.py --only offline-discovery.gif
+```
+
+The artifact path changes per run. Check the scores and events in its `trace.json`
+against the README before committing the refreshed transcript and GIF.
 
 ## Re-rendering a source demo GIF
 
