@@ -45,6 +45,8 @@ READ_ONLY_TOOLS = [
     "get_run",
     "get_schedule",
     "list_applications",
+    "list_contacts",
+    "list_interviews",
     "list_runs",
     "list_schedules",
     "list_sources",

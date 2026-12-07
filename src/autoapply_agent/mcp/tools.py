@@ -15,10 +15,14 @@ Every tool reuses the services behind the HTTP API instead of re-implementing qu
 * :mod:`~autoapply_agent.services.application_analytics` for job-search analytics (the
   report behind ``GET /applications/analytics``);
 * :mod:`~autoapply_agent.services.schedules` for recurring discovery schedules (the
-  queries behind ``GET /schedules`` and ``GET /schedules/{id}/history``).
+  queries behind ``GET /schedules`` and ``GET /schedules/{id}/history``);
+* :mod:`~autoapply_agent.services.interviews` and
+  :mod:`~autoapply_agent.services.contacts` for interview rounds and the contacts book
+  (the queries behind ``GET /interviews`` and ``GET /contacts``).
 
 No tool writes: none can start or cancel runs, edit source configs, track or move
-applications, create, pause or trigger schedules, or apply to jobs.
+applications, schedule or change interviews, edit contacts, create, pause or trigger
+schedules, or apply to jobs.
 Results carry ``structuredContent`` that conforms to each tool's ``outputSchema`` plus a
 short text rendering. Captured text (titles, companies, locations, rationale) comes from
 public career pages and is returned as data.
@@ -30,7 +34,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from pydantic_core import PydanticCustomError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.adapters.base import JobCandidate
@@ -38,6 +44,10 @@ from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import (
     SQLITE_MAX_INTEGER,
     Application,
+    ContactRelationship,
+    InterviewKind,
+    InterviewOutcome,
+    InterviewStatus,
     Job,
     Run,
     RunSchedule,
@@ -49,6 +59,9 @@ from autoapply_agent.db.models import (
 )
 from autoapply_agent.schemas.application_analytics import BreakdownDimension
 from autoapply_agent.schemas.applications import ApplicationEventRead, ApplicationRead
+from autoapply_agent.schemas.contacts import ContactRead
+from autoapply_agent.schemas.interviews import InterviewRead
+from autoapply_agent.schemas.validators import tag_list
 from autoapply_agent.services.agent_decision import (
     HIGH_PRIORITY_MIN_SCORE,
     MEDIUM_PRIORITY_MIN_SCORE,
@@ -87,7 +100,21 @@ from autoapply_agent.services.application_tracker import (
     stage_counts,
 )
 from autoapply_agent.services.compensation import describe_pay, normalize_currency
+from autoapply_agent.services.contacts import (
+    ContactFilters,
+    ContactSort,
+    contact_links,
+    interviews_with,
+    list_contacts,
+)
 from autoapply_agent.services.cron import CronError, load_zone
+from autoapply_agent.services.interviews import (
+    MAX_WINDOW_DAYS,
+    InterviewFilters,
+    InterviewRecord,
+    InterviewWhen,
+    list_interviews,
+)
 from autoapply_agent.services.job_export import job_pay, rfc3339, safe_http_url
 from autoapply_agent.services.job_search import (
     JobSearchFilters,
@@ -1185,6 +1212,214 @@ async def _application_analytics(session: AsyncSession, arguments: dict[str, Any
 
 
 # ---------------------------------------------------------------------------
+# list_interviews / list_contacts
+# ---------------------------------------------------------------------------
+
+
+def _notes_preview(record: dict[str, Any]) -> None:
+    """Cut ``notes`` to a preview and record ``notes_truncated``."""
+
+    notes = record["notes"]
+    truncated = notes is not None and len(notes) > LIST_NOTES_PREVIEW_CHARS
+    if truncated:
+        record["notes"] = notes[:LIST_NOTES_PREVIEW_CHARS] + "…"
+    record["notes_truncated"] = truncated
+
+
+def _interview_record(record: InterviewRecord) -> dict[str, Any]:
+    """The ``GET /interviews`` record of one interview (notes previewed)."""
+
+    view = InterviewRead.from_record(record)
+    data = view.model_dump(mode="json")
+    data.update(
+        starts_at=rfc3339(view.starts_at),
+        ends_at=rfc3339(view.ends_at),
+        created_at=rfc3339(view.created_at),
+        updated_at=rfc3339(view.updated_at),
+    )
+    _notes_preview(data)
+    return data
+
+
+def _interview_line(record: dict[str, Any]) -> str:
+    """One-line ``#id local time · kind round · status · role · interviewers`` summary."""
+
+    application = record["application"]
+    role = (
+        f"{application['job_title']} — {application['company']}"
+        if application["company"]
+        else application["job_title"]
+    )
+    title = f" ({record['title']})" if record["title"] else ""
+    result = record["status"]
+    if record["outcome"] != InterviewOutcome.PENDING.value:
+        result = f"{result}, {record['outcome']}"
+    line = (
+        f"#{record['id']} {record['local_start']} {record['timezone']} · {record['kind']} "
+        f"round {record['round']}{title} · {result} · {role} (application "
+        f"#{record['application_id']}, {application['stage']})"
+    )
+    if record["interviewers"]:
+        line += " · with " + ", ".join(person["name"] for person in record["interviewers"])
+    suggestion = record["stage_suggestion"]
+    if suggestion is not None:
+        line += f" · stage could move to {suggestion['suggested_stage']}"
+    return line
+
+
+def _tool_zone(arguments: dict[str, Any]) -> ZoneInfo:
+    """The ``timezone`` argument as a zone (the message never echoes the argument)."""
+
+    try:
+        return load_zone(arguments.get("timezone", "UTC"))
+    except CronError:
+        raise ToolError(
+            "timezone must be an IANA time zone name such as America/Los_Angeles or UTC."
+        ) from None
+
+
+async def _list_interviews(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
+    """List interview rounds across applications with the filters of ``GET /interviews``."""
+
+    now = utc_now()
+    zone = _tool_zone(arguments)
+    filters = InterviewFilters(
+        when=InterviewWhen(arguments.get("when", InterviewWhen.UPCOMING.value)),
+        days=_optional_int_argument(arguments, "days"),
+        zone=zone,
+        statuses=tuple(
+            dict.fromkeys(InterviewStatus(item) for item in arguments.get("status", []))
+        ),
+        kinds=tuple(dict.fromkeys(InterviewKind(item) for item in arguments.get("kind", []))),
+        outcomes=tuple(
+            dict.fromkeys(InterviewOutcome(item) for item in arguments.get("outcome", []))
+        ),
+        application_id=_optional_int_argument(arguments, "application_id"),
+        contact_id=_optional_int_argument(arguments, "contact_id"),
+        include_archived=bool(arguments.get("include_archived", False)),
+    )
+    limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
+    offset = _int_argument(arguments, "offset", 0)
+    page = await list_interviews(session, filters, now=now, limit=limit, offset=offset)
+    records = [_interview_record(record) for record in page.items]
+    structured: dict[str, Any] = {
+        "total": page.total,
+        "offset": offset,
+        "limit": limit,
+        "next_offset": _next_offset(offset, len(records), page.total),
+        "when": filters.when.value,
+        "timezone": zone.key,
+        "window_start": _timestamp(page.window_start),
+        "window_end": _timestamp(page.window_end),
+        "interviews": records,
+    }
+    window = " to ".join(
+        [structured["window_start"] or "the beginning", structured["window_end"] or "any time"]
+    )
+    lines: list[str] = []
+    if records:
+        noun = "interview" if page.total == 1 else "interviews"
+        lines.append(
+            f"{page.total} {filters.when.value} {noun} ({window}); showing "
+            f"{offset + 1}-{offset + len(records)}:"
+        )
+        lines.extend(_interview_line(record) for record in records)
+        if structured["next_offset"] is not None:
+            lines.append(
+                f"More: call list_interviews again with offset={structured['next_offset']}."
+            )
+    elif page.total:
+        lines.append(f"{page.total} interviews match, but offset {offset} is past the end.")
+    else:
+        lines.append(f"No {filters.when.value} interviews match ({window}).")
+    return ToolOutput(structured, "\n".join(lines), len(records))
+
+
+def _contact_line(record: dict[str, Any]) -> str:
+    """One-line ``#id name · title · company · links`` summary."""
+
+    parts = [
+        f"#{record['id']} {record['name']}",
+        *(part for part in (record["title"], record["company"]) if part),
+    ]
+    links = [
+        f"{link['relationship']} for #{link['application_id']} ({link['job_title']})"
+        for link in record["applications"]
+    ]
+    if links:
+        parts.append("; ".join(links))
+    if record["interview_ids"]:
+        count = len(record["interview_ids"])
+        parts.append(f"interviewer on {count} interview{'s' if count > 1 else ''}")
+    if record["tags"]:
+        parts.append("tags: " + ", ".join(record["tags"]))
+    return " · ".join(parts)
+
+
+async def _list_contacts(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
+    """List the contacts book with the filters of ``GET /contacts``."""
+
+    tag: str | None = None
+    if "tag" in arguments:
+        try:
+            tags = tag_list([arguments["tag"]])
+        except PydanticCustomError:
+            raise ToolError(
+                "tag may contain letters, digits, '-', '_', '.' or '+' (up to 40 characters)."
+            ) from None
+        tag = tags[0] if tags else None
+    relationship = arguments.get("relationship")
+    filters = ContactFilters(
+        q=arguments.get("q"),
+        company=arguments.get("company"),
+        tag=tag,
+        application_id=_optional_int_argument(arguments, "application_id"),
+        relationship=ContactRelationship(relationship) if relationship else None,
+        sort=ContactSort(arguments.get("sort", ContactSort.NAME.value)),
+    )
+    limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
+    offset = _int_argument(arguments, "offset", 0)
+    page = await list_contacts(session, filters, limit=limit, offset=offset)
+    ids = [contact.id for contact in page.items]
+    links = await contact_links(session, ids)
+    interviews = await interviews_with(session, ids)
+    records: list[dict[str, Any]] = []
+    for contact in page.items:
+        view = ContactRead.from_records(
+            contact, links.get(contact.id, []), interviews.get(contact.id, [])
+        )
+        data = view.model_dump(mode="json")
+        data.update(created_at=rfc3339(view.created_at), updated_at=rfc3339(view.updated_at))
+        for link, link_view in zip(data["applications"], view.applications, strict=True):
+            link["linked_at"] = rfc3339(link_view.linked_at)
+        _notes_preview(data)
+        records.append(data)
+    structured: dict[str, Any] = {
+        "total": page.total,
+        "offset": offset,
+        "limit": limit,
+        "next_offset": _next_offset(offset, len(records), page.total),
+        "sort": filters.sort.value,
+        "contacts": records,
+    }
+    if records:
+        noun = "contact" if page.total == 1 else "contacts"
+        lines = [
+            f"{page.total} {noun} (sort={filters.sort.value}); showing "
+            f"{offset + 1}-{offset + len(records)}:"
+        ]
+        lines.extend(_contact_line(record) for record in records)
+        if structured["next_offset"] is not None:
+            lines.append(f"More: call list_contacts again with offset={structured['next_offset']}.")
+        summary = "\n".join(lines)
+    elif page.total:
+        summary = f"{page.total} contacts match, but offset {offset} is past the end."
+    else:
+        summary = "No contacts match."
+    return ToolOutput(structured, summary, len(records))
+
+
+# ---------------------------------------------------------------------------
 # list_schedules / get_schedule
 # ---------------------------------------------------------------------------
 
@@ -2208,6 +2443,213 @@ _ANALYTICS_OUTPUT: dict[str, Any] = _closed_object(
     }
 )
 
+_INTERVIEW_WHEN = [item.value for item in InterviewWhen]
+_INTERVIEW_STATUSES = [item.value for item in InterviewStatus]
+_INTERVIEW_KINDS = [item.value for item in InterviewKind]
+_INTERVIEW_OUTCOMES = [item.value for item in InterviewOutcome]
+_RELATIONSHIPS = [item.value for item in ContactRelationship]
+
+
+def _enum_list(values: list[str], description: str) -> dict[str, Any]:
+    """A non-empty array of distinct enum values."""
+
+    return {
+        "type": "array",
+        "items": {"type": "string", "enum": values},
+        "minItems": 1,
+        "maxItems": len(values),
+        "description": description,
+    }
+
+
+_LIST_INTERVIEWS_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "when": {
+            "type": "string",
+            "enum": _INTERVIEW_WHEN,
+            "default": InterviewWhen.UPCOMING.value,
+            "description": "upcoming: starts now or later and is scheduled or rescheduled "
+            "(soonest first); past: started before now, any status (most recent first); "
+            "all: every interview (earliest first).",
+        },
+        "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_WINDOW_DAYS,
+            "description": "Window in calendar days of timezone, today included (upcoming: "
+            "until the start of day today+days; past: since the start of day today-days+1).",
+        },
+        "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "default": "UTC",
+            "description": "IANA time zone whose calendar days count, e.g. America/New_York.",
+        },
+        "status": _enum_list(_INTERVIEW_STATUSES, "Keep only these statuses."),
+        "kind": _enum_list(_INTERVIEW_KINDS, "Keep only these kinds of round."),
+        "outcome": _enum_list(_INTERVIEW_OUTCOMES, "Keep only these outcomes."),
+        "application_id": {**_ID_ARGUMENT, "description": "Only this application's rounds."},
+        "contact_id": {
+            **_ID_ARGUMENT,
+            "description": "Only interviews this contact (list_contacts id) interviews on.",
+        },
+        "include_archived": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include interviews of archived applications.",
+        },
+        **_PAGE_ARGUMENTS,
+    },
+    "additionalProperties": False,
+}
+_STAGE_ENUM: dict[str, Any] = {"type": "string", "enum": _STAGE_VALUES}
+_INTERVIEW_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "id": {"type": "integer"},
+        "application_id": {"type": "integer"},
+        "round": {"type": "integer"},
+        "kind": {"type": "string", "enum": _INTERVIEW_KINDS},
+        "title": _NULLABLE_STRING,
+        "status": {"type": "string", "enum": _INTERVIEW_STATUSES},
+        "outcome": {"type": "string", "enum": _INTERVIEW_OUTCOMES},
+        "starts_at": _TIMESTAMP,
+        "ends_at": _TIMESTAMP,
+        "timezone": _STRING,
+        "local_start": {
+            "type": "string",
+            "description": "Start as wall-clock time in timezone, with its UTC offset.",
+        },
+        "local_end": _STRING,
+        "duration_minutes": {"type": "integer"},
+        "location": _NULLABLE_STRING,
+        "meeting_url": _nullable(_STRING, "Video-call link (http/https only)."),
+        "notes": _nullable(_STRING, "The user's notes (a preview)."),
+        "notes_truncated": {"type": "boolean"},
+        "interviewer_contact_ids": {"type": "array", "items": {"type": "integer"}},
+        "interviewers": {
+            "type": "array",
+            "items": _closed_object(
+                {
+                    "id": {"type": "integer"},
+                    "name": _STRING,
+                    "title": _NULLABLE_STRING,
+                    "company": _NULLABLE_STRING,
+                }
+            ),
+        },
+        "sequence": _COUNT,
+        "created_at": _TIMESTAMP,
+        "updated_at": _TIMESTAMP,
+        "application": _closed_object(
+            {
+                "id": {"type": "integer"},
+                "stage": _STAGE_ENUM,
+                "archived": {"type": "boolean"},
+                "job_id": {"type": "integer"},
+                "job_title": _STRING,
+                "company": _NULLABLE_STRING,
+                "job_url": _NULLABLE_STRING,
+            }
+        ),
+        "stage_suggestion": _nullable(
+            _closed_object(
+                {
+                    "current_stage": _STAGE_ENUM,
+                    "suggested_stage": _STAGE_ENUM,
+                    "path": {"type": "array", "items": _STAGE_ENUM},
+                }
+            ),
+            "A stage move this interview suggests; only the user moves stages (HTTP API).",
+        ),
+    }
+)
+_LIST_INTERVIEWS_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        **_PAGE_FIELDS,
+        "when": {"type": "string", "enum": _INTERVIEW_WHEN},
+        "timezone": _STRING,
+        "window_start": _NULLABLE_TIMESTAMP,
+        "window_end": _NULLABLE_TIMESTAMP,
+        "interviews": {"type": "array", "items": _INTERVIEW_OUTPUT},
+    }
+)
+_CONTACT_SORTS = [item.value for item in ContactSort]
+_LIST_CONTACTS_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "q": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Space-separated terms; each must appear in the name, title, "
+            "company, e-mail or notes.",
+        },
+        "company": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Case-insensitive company substring.",
+        },
+        "tag": {"type": "string", "maxLength": 40, "description": "Only contacts with this tag."},
+        "application_id": {
+            **_ID_ARGUMENT,
+            "description": "Only contacts linked to this application.",
+        },
+        "relationship": {
+            "type": "string",
+            "enum": _RELATIONSHIPS,
+            "description": "Only contacts linked with this relationship.",
+        },
+        "sort": {
+            "type": "string",
+            "enum": _CONTACT_SORTS,
+            "default": ContactSort.NAME.value,
+            "description": "name (A-Z), updated or created (newest first).",
+        },
+        **_PAGE_ARGUMENTS,
+    },
+    "additionalProperties": False,
+}
+_CONTACT_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "id": {"type": "integer"},
+        "name": _STRING,
+        "title": _NULLABLE_STRING,
+        "company": _NULLABLE_STRING,
+        "email": _NULLABLE_STRING,
+        "phone": _NULLABLE_STRING,
+        "profile_url": _NULLABLE_STRING,
+        "tags": _STRING_LIST,
+        "notes": _nullable(_STRING, "The user's notes (a preview)."),
+        "notes_truncated": {"type": "boolean"},
+        "created_at": _TIMESTAMP,
+        "updated_at": _TIMESTAMP,
+        "applications": {
+            "type": "array",
+            "items": _closed_object(
+                {
+                    "application_id": {"type": "integer"},
+                    "relationship": {"type": "string", "enum": _RELATIONSHIPS},
+                    "note": _NULLABLE_STRING,
+                    "linked_at": _TIMESTAMP,
+                    "stage": _STAGE_ENUM,
+                    "archived": {"type": "boolean"},
+                    "job_id": {"type": "integer"},
+                    "job_title": _STRING,
+                    "company": _NULLABLE_STRING,
+                }
+            ),
+        },
+        "interview_ids": {"type": "array", "items": {"type": "integer"}},
+    }
+)
+_LIST_CONTACTS_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        **_PAGE_FIELDS,
+        "sort": {"type": "string", "enum": _CONTACT_SORTS},
+        "contacts": {"type": "array", "items": _CONTACT_OUTPUT},
+    }
+)
+
 _SCHEDULE_KINDS = [kind.value for kind in ScheduleKind]
 _SCHEDULE_EVENT_KINDS = [kind.value for kind in ScheduleEventKind]
 _SCHEDULE_OUTPUT: dict[str, Any] = _closed_object(
@@ -2388,6 +2830,38 @@ TOOLS: tuple[ToolSpec, ...] = (
         input_schema=_LIST_APPLICATIONS_INPUT,
         output_schema=_LIST_APPLICATIONS_OUTPUT,
         handler=_list_applications,
+    ),
+    ToolSpec(
+        name="list_contacts",
+        title="List job-search contacts",
+        description=(
+            "List the user's contacts book (GET /contacts): recruiters, hiring managers, "
+            "interviewers and referrers with title, company, e-mail, phone, profile link, tags, "
+            "a notes preview, the tracked applications each is linked to (relationship, stage, "
+            "job) and the interviews they are on. Filters: q, company, tag, application_id, "
+            f"relationship; sort=name|updated|created; limit (max {MAX_PAGE_SIZE}) and offset. "
+            "Read-only: nothing is added, linked or sent."
+        ),
+        input_schema=_LIST_CONTACTS_INPUT,
+        output_schema=_LIST_CONTACTS_OUTPUT,
+        handler=_list_contacts,
+    ),
+    ToolSpec(
+        name="list_interviews",
+        title="List interview rounds",
+        description=(
+            "List the user's interview rounds across tracked applications (GET /interviews): "
+            "when=upcoming (default; scheduled or rescheduled, soonest first) | past | all, "
+            "an optional window of days counted in an IANA timezone, status, kind, outcome, "
+            "application_id, contact_id (interviewer), include_archived; limit (max "
+            f"{MAX_PAGE_SIZE}) and offset. Each interview has its UTC and local start, "
+            "duration, location or meeting link, interviewers, status, outcome, a notes "
+            "preview, its application and job, and a stage_suggestion when the pipeline lags "
+            "behind it. Read-only: nothing is scheduled, changed or moved."
+        ),
+        input_schema=_LIST_INTERVIEWS_INPUT,
+        output_schema=_LIST_INTERVIEWS_OUTPUT,
+        handler=_list_interviews,
     ),
     ToolSpec(
         name="list_runs",
