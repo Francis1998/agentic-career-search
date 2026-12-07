@@ -346,6 +346,8 @@ def render_analytics_markdown(report: ApplicationAnalyticsRead) -> str:
             )
         if stale.truncated:
             lines.append(f"| … | {stale.count - len(stale.applications)} more | | |")
+    elif stale.count:
+        lines.append(f"{stale.count} stale; listing omitted (stale_limit=0).")
     else:
         lines.append("None.")
     lines += ["", "## Reading these numbers", ""]
