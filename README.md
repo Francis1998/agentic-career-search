@@ -134,6 +134,23 @@ curl -sS localhost:8000/applications/board | jq -c '.columns[] | [.stage, .count
 [APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md) covers the state
 machine, every endpoint, the MCP tools, the CSV and calendar exports and troubleshooting.
 
+Then learn from that history: which stages your applications reach, how fast employers
+answer, which sources, score bands, remote roles and posted pay ranges led to interviews,
+weekly cohorts and what has gone stale. Every rate comes with its n and a Wilson 95 %
+interval, and the report says when a sample is too small to mean much:
+
+```bash
+curl -sS localhost:8000/applications/analytics | jq '.summary.interview_rate'
+curl -sS 'localhost:8000/applications/analytics?timezone=America/Los_Angeles&stale_after_days=21' \
+  | jq -r '.stale.applications[] | "#\(.id) \(.stage) for \(.days_in_stage) days: \(.company)"'
+curl -sS 'localhost:8000/applications/analytics?format=markdown'   # or format=csv
+```
+
+![Application analytics — real terminal session](assets/demo/application-analytics.gif)
+
+[APPLICATION_ANALYTICS_GUIDE.md](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) defines every
+metric, the parameters, the CSV/Markdown formats, the MCP tool and how to read small samples.
+
 See what each job pays: discovery captures the range a posting states (schema.org
 `baseSalary`, or text such as "$120k–$150k" or "$45/hr"), annualized in one ISO 4217
 currency, never guessed. Filter, sort and export by it:
@@ -186,11 +203,12 @@ end to end, and [QUICKSTART.md](QUICKSTART.md) covers setup details.
 
 `career-search-mcp` is a read-only [Model Context Protocol](https://modelcontextprotocol.io)
 server (stdio; protocol 2026-07-28 plus the 2025-11-25 / 2025-06-18 handshake). Assistants
-get eleven tools — `search_jobs`, `get_job`, `explain_job_score`, `list_runs`, `get_run`,
+get twelve tools — `search_jobs`, `get_job`, `explain_job_score`, `list_runs`, `get_run`,
 `list_sources`, `match_resume_to_jobs`, `list_applications`, `get_application`,
-`list_schedules`, `get_schedule` — over the jobs your runs already captured, scored
-and deduplicated, so *"show me this week's best-fit remote roles and why the top one ranks
-first"* needs no scraping, keys or writes. For example, in Claude Code:
+`application_analytics`, `list_schedules`, `get_schedule` — over the jobs your runs
+already captured, scored and deduplicated, so *"show me this week's best-fit remote roles
+and why the top one ranks first"* or *"which sources actually got me interviews?"* needs no
+scraping, keys or writes. For example, in Claude Code:
 
 ```bash
 claude mcp add --transport stdio career-search -- \
@@ -212,6 +230,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Resume match | `POST /jobs/match` and MCP `match_resume_to_jobs`: rank jobs against resume text with a 254-skill alias-aware lexicon (`k8s` → `kubernetes`); match score, matched/missing skills, explanation, `sort=match\|blend`, CSV; resume never stored or logged | [Resume match guide](docs/guides/RESUME_JOB_MATCH_GUIDE.md) |
 | Pay transparency | Stated pay per job from schema.org `baseSalary` or description text ("$120k–$150k", "$45/hr", "€60.000"), typed and annualized (hour ×2080, day ×260, week ×52, month ×12) in ISO 4217 currencies; `min_salary` / `max_salary` (overlap), `salary_currency`, `has_salary`, `sort=salary` on list, export, feed, match and MCP; false positives such as "$5M Series A" or "$50 stipend" rejected; informational only | [Pay transparency guide](docs/guides/PAY_TRANSPARENCY_GUIDE.md) |
 | Application tracker | `/applications`: persistent pipeline `saved → applied → interview → offer → accepted/rejected` on one state machine (illegal moves `409`), append-only timeline, follow-ups (overdue/due), board, CSV/JSONL export, iCalendar follow-up feed; MCP `list_applications` / `get_application`; never submits anything | [Application tracker guide](docs/guides/APPLICATION_TRACKER_GUIDE.md) |
+| Application analytics | `GET /applications/analytics`: funnel and stage-to-stage conversion, response / interview / offer rates with n, Wilson 95 % intervals and small-sample flags, days to first response (median, p75), time in stage, outcomes, breakdowns by source, company, score band, remote and stated pay, weekly cohorts in your time zone, stale applications; `as_of` replay, JSON / tidy CSV / Markdown; MCP `application_analytics`; never implies causation | [Application analytics guide](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) |
 | Run schedules | `/schedules`: recurring discovery runs every N minutes (≥ 15) or on a 5-field cron in an IANA time zone (DST gaps skipped, repeated hours fire once); overlap `skip` / `buffer_one`, missed fires coalesced into one run, pause with a note, trigger now, deterministic jitter, exactly-once claims, append-only history, cron preview; MCP `list_schedules` / `get_schedule`; discovery only | [Run schedules guide](docs/guides/RUN_SCHEDULES_GUIDE.md) |
 | AI assistants (MCP) | Read-only stdio MCP server: search, decision traces, plain-language score explanations, runs and events; audit log with hashed arguments | [MCP server guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | LLM enrichment | Optional summaries from GPT-6 / 6.2, Claude 5.5 / Fable 5.2, Gemini 3.8 / 4 or Kimi K3.1 models | [CONFIGURATION.md](CONFIGURATION.md) |
@@ -298,7 +317,8 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 - `POST /applications` track a captured job (`404` unknown job, `409` already tracked); `GET /applications` list (`stage`, `company`, `q`, `follow_up=overdue|due|scheduled|none`, `due_within_days`, `include_archived`, `job_id`, `sort`, `limit`/`offset`)
 - `GET /applications/board` pipeline grouped by stage with counts; `GET /applications/{id}`; `PATCH /applications/{id}` move stage (`409` on illegal moves), notes, follow-up
 - `GET /applications/{id}/events` append-only timeline; `POST /applications/{id}/archive` / `unarchive`
-- `GET /applications/export?format=csv|jsonl` spreadsheet-safe export; `GET /applications/calendar.ics` follow-up calendar feed
+- `GET /applications/export?format=csv|jsonl` spreadsheet-safe export; `GET /applications/calendar.ics` follow-up calendar feed (list, board, export and calendar also take `source`, `source_config_id`, `applied_after` / `applied_before`)
+- `GET /applications/analytics` funnel, conversion, response times, breakdowns, weekly cohorts and stale applications with n and Wilson intervals (`as_of`, `timezone`, `stale_after_days`, `weeks`, `top`, `format=json|csv|markdown`)
 - `POST /schedules` save a recurring run (`interval_minutes` ≥ 15 or `cron` + `timezone`, `overlap_policy=skip|buffer_one`, `jitter_seconds`); `GET /schedules` list (`paused`, `kind`, `q`, `limit`/`offset`)
 - `GET /schedules/{id}` with the next five fires; `PATCH` / `DELETE /schedules/{id}`; `POST /schedules/{id}/pause` (note) / `resume` / `trigger`
 - `GET /schedules/{id}/history` fired / coalesced_misfire / triggered / buffered / skipped_overlap / paused / resumed; `GET /schedules/preview?cron=…&timezone=…` dry run
@@ -317,6 +337,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP_SERVER_GUIDE.md) | Read-only MCP server for AI assistants: client setup, tools, privacy |
 | [docs/guides/RESUME_JOB_MATCH_GUIDE.md](docs/guides/RESUME_JOB_MATCH_GUIDE.md) | Resume-to-job match: API + MCP reference, skill lexicon, ranking, privacy |
 | [docs/guides/APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md) | Application tracker: pipeline stages, timeline, follow-ups, board, CSV and calendar exports, MCP |
+| [docs/guides/APPLICATION_ANALYTICS_GUIDE.md](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) | Application analytics: metric definitions, funnel, Wilson intervals, response times, breakdowns, cohorts, stale applications, CSV / Markdown, MCP |
 | [docs/guides/PAY_TRANSPARENCY_GUIDE.md](docs/guides/PAY_TRANSPARENCY_GUIDE.md) | Pay transparency: captured pay ranges, annualization, currency rules, salary filters and sort, exports, MCP |
 | [docs/guides/RUN_SCHEDULES_GUIDE.md](docs/guides/RUN_SCHEDULES_GUIDE.md) | Run schedules: interval / cron cadences, time zones and DST, overlap and misfire semantics, pause / resume / trigger, history, MCP |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, run lifecycle, events |

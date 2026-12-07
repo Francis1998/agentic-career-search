@@ -119,9 +119,11 @@ offset are UTC. Errors are `{"detail": ...}`.
   job, or another capture of the same posting URL, is already tracked; `422` invalid fields
   (`notes` ≤ 10,000, `note` ≤ 2,000, `next_action` ≤ 200 single-line, `applied_at` not in
   the future, unknown fields).
-- `GET /applications` filters `stage` (repeatable), `company`, `q`,
-  `follow_up=overdue|due|scheduled|none`, `due_within_days` (0–366, default 7),
-  `include_archived`, `job_id`, `sort=updated|created|next_action|applied|score`,
+- `GET /applications` filters `stage` (repeatable), `company`, `q`, `source` (adapter
+  type, e.g. `greenhouse`), `source_config_id`, `applied_after` / `applied_before`
+  (`applied_at` in `[after, before)`; dates or date-times, naive = UTC; `422` when
+  `before <= after`), `follow_up=overdue|due|scheduled|none`, `due_within_days` (0–366,
+  default 7), `include_archived`, `job_id`, `sort=updated|created|next_action|applied|score`,
   `limit` (1–500, default 50) / `offset`; total in `X-Total-Count`.
 - `GET /applications/board` same filters + `per_stage` (1–100, default 20): six stage
   columns in pipeline order with counts and cards, plus `follow_ups` counts.
@@ -137,8 +139,21 @@ offset are UTC. Errors are `{"detail": ...}`.
   (1–100,000): attachment, CSV-injection safe, `X-Total-Count`.
 - `GET /applications/calendar.ics` list filters + `limit` (1–10,000, default 1,000):
   iCalendar feed of follow-ups (30-minute free events; notes never included).
+- `GET /applications/analytics` job-search analytics from the recorded stage history:
+  funnel, stage-to-stage conversion, response / interview / offer rates (each with
+  `numerator`, `denominator` = n, Wilson 95 % `ci_low` / `ci_high`, `small_sample` when
+  n < 5), days to first response (median, p75), time in stage (closed and open visits),
+  outcomes and the stage each rejection left, breakdowns by `source`, `company`,
+  `score_band`, `remote` and `pay_range`, weekly ISO-week cohorts, stale applications and
+  `caveats`. Scope filters `company`, `q`, `source`, `source_config_id`, `applied_after`,
+  `applied_before`, `include_archived`; plus `as_of` (default now; 1900-01-01 to 9999-01-01 UTC), `timezone` (IANA,
+  default `UTC`), `stale_after_days` (1–365, default 14), `weeks` (1–104, default 12),
+  `top` (1–100, default 10), `stale_limit` (0–200, default 20) and
+  `format=json|csv|markdown` (tidy CSV-injection-safe attachment, or `text/markdown`);
+  `422` for an unknown time zone or an out-of-range date-time.
 
-Details: [Application Tracker Guide](guides/APPLICATION_TRACKER_GUIDE.md).
+Details: [Application Tracker Guide](guides/APPLICATION_TRACKER_GUIDE.md) and
+[Application Analytics Guide](guides/APPLICATION_ANALYTICS_GUIDE.md).
 
 ## Schedules
 
@@ -192,6 +207,7 @@ handshake.
 | `get_run` | `GET /runs/{run_id}` + the most recent `GET /runs/{run_id}/events` |
 | `list_sources` | `GET /source-configs`, with job counts |
 | `match_resume_to_jobs` | `POST /jobs/match` (same ranking; `limit` ≤ 50) |
+| `application_analytics` | `GET /applications/analytics` (same parameters; JSON report) |
 | `list_applications` | `GET /applications` (same filters; `limit` ≤ 50) + board and follow-up counts |
 | `get_application` | `GET /applications/{id}` + its most recent `GET /applications/{id}/events` |
 | `list_schedules` | `GET /schedules` (`paused`, `kind`; `limit` ≤ 50) |

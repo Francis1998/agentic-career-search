@@ -12,6 +12,8 @@ Every tool reuses the services behind the HTTP API instead of re-implementing qu
   ranking of ``POST /jobs/match``);
 * :mod:`~autoapply_agent.services.application_tracker` for the application pipeline
   (the queries behind ``GET /applications`` and ``GET /applications/{id}/events``);
+* :mod:`~autoapply_agent.services.application_analytics` for job-search analytics (the
+  report behind ``GET /applications/analytics``);
 * :mod:`~autoapply_agent.services.schedules` for recurring discovery schedules (the
   queries behind ``GET /schedules`` and ``GET /schedules/{id}/history``).
 
@@ -25,7 +27,7 @@ public career pages and is returned as data.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -43,13 +45,31 @@ from autoapply_agent.db.models import (
     ScheduleEventKind,
     ScheduleKind,
     SourceConfig,
+    SourceType,
 )
+from autoapply_agent.schemas.application_analytics import BreakdownDimension
 from autoapply_agent.schemas.applications import ApplicationEventRead, ApplicationRead
 from autoapply_agent.services.agent_decision import (
     HIGH_PRIORITY_MIN_SCORE,
     MEDIUM_PRIORITY_MIN_SCORE,
     priority_tier_for_score,
 )
+from autoapply_agent.services.application_analytics import (
+    AS_OF_RANGE_ERROR,
+    DEFAULT_BREAKDOWN_TOP,
+    DEFAULT_COHORT_WEEKS,
+    DEFAULT_STALE_AFTER_DAYS,
+    DEFAULT_STALE_LIMIT,
+    MAX_BREAKDOWN_TOP,
+    MAX_COHORT_WEEKS,
+    MAX_STALE_AFTER_DAYS,
+    MAX_STALE_LIMIT,
+    SMALL_SAMPLE_MIN_N,
+    AnalyticsOptions,
+    application_analytics,
+    as_of_in_range,
+)
+from autoapply_agent.services.application_analytics_render import render_analytics_text
 from autoapply_agent.services.application_stages import PIPELINE_ORDER, ApplicationStage
 from autoapply_agent.services.application_tracker import (
     DUE_SOON_DAYS,
@@ -73,6 +93,7 @@ from autoapply_agent.services.job_search import (
     JobSearchFilters,
     JobSort,
     PostingIdentity,
+    as_utc,
     capture_window_start,
     is_remote_location,
     salary_filter_error,
@@ -903,8 +924,43 @@ def _match_summary(result: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# list_applications / get_application
+# list_applications / get_application / application_analytics
 # ---------------------------------------------------------------------------
+
+
+def _instant_argument(arguments: dict[str, Any], name: str) -> datetime | None:
+    """Parse an optional ISO-8601 date or date-time argument to aware UTC."""
+
+    value = arguments.get(name)
+    if value is None:
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(value))
+    except ValueError as exc:
+        raise ToolError(
+            f"{name} must be an ISO-8601 date or date-time such as 2026-11-01T00:00:00Z."
+        ) from exc
+    except OverflowError as exc:
+        raise ToolError(f"{name} is outside the supported UTC range.") from exc
+
+
+def _scope_filters(arguments: dict[str, Any]) -> ApplicationFilters:
+    """The filters choosing which applications are in scope (``GET /applications``)."""
+
+    applied_after = _instant_argument(arguments, "applied_after")
+    applied_before = _instant_argument(arguments, "applied_before")
+    if applied_after and applied_before and applied_before <= applied_after:
+        raise ToolError("applied_before must be later than applied_after.")
+    source = arguments.get("source")
+    return ApplicationFilters(
+        company=arguments.get("company"),
+        q=arguments.get("q"),
+        source=SourceType(source) if source is not None else None,
+        source_config_id=_optional_int_argument(arguments, "source_config_id"),
+        applied_after=applied_after,
+        applied_before=applied_before,
+        include_archived=bool(arguments.get("include_archived", False)),
+    )
 
 
 def _application_record(
@@ -957,13 +1013,11 @@ async def _list_applications(session: AsyncSession, arguments: dict[str, Any]) -
 
     now = utc_now()
     stages = [ApplicationStage(stage) for stage in arguments.get("stage", [])]
-    filters = ApplicationFilters(
+    filters = replace(
+        _scope_filters(arguments),
         stages=tuple(dict.fromkeys(stages)),
-        company=arguments.get("company"),
-        q=arguments.get("q"),
         follow_up=FollowUpFilter(arguments["follow_up"]) if "follow_up" in arguments else None,
         due_within_days=_int_argument(arguments, "due_within_days", DUE_SOON_DAYS),
-        include_archived=bool(arguments.get("include_archived", False)),
         job_id=_optional_int_argument(arguments, "job_id"),
         sort=ApplicationSort(arguments.get("sort", ApplicationSort.UPDATED.value)),
     )
@@ -1085,6 +1139,49 @@ def _application_detail_summary(result: dict[str, Any]) -> str:
     lines.append(f"{shown} {len(result['events'])} of {result['event_count']} timeline events:")
     lines.extend(_event_line(event) for event in result["events"])
     return "\n".join(lines)
+
+
+def _analytics_record(structured: dict[str, Any]) -> dict[str, Any]:
+    """Second-precision RFC 3339 timestamps like every other tool, except the instants.
+
+    ``as_of`` and the applied-date bounds keep their fractional seconds (as in the HTTP
+    API), so sending them back replays exactly the same report.
+    """
+
+    def second(value: str | None) -> str | None:
+        return None if value is None else rfc3339(datetime.fromisoformat(value))
+
+    for item in structured["stale"]["applications"]:
+        for name in ("entered_stage_at", "last_activity_at", "applied_at"):
+            item[name] = second(item[name])
+    return structured
+
+
+async def _application_analytics(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
+    """Compute the job-search analytics report of ``GET /applications/analytics``."""
+
+    filters = _scope_filters(arguments)
+    timezone = arguments.get("timezone", "UTC")
+    try:
+        load_zone(timezone)
+    except CronError:
+        raise ToolError(
+            "timezone must be an IANA time zone name such as America/Los_Angeles."
+        ) from None
+    as_of = _instant_argument(arguments, "as_of")
+    if as_of is not None and not as_of_in_range(as_of):
+        raise ToolError(f"{AS_OF_RANGE_ERROR}.")
+    options = AnalyticsOptions(
+        as_of=as_of or utc_now(),
+        timezone=timezone,
+        stale_after_days=_int_argument(arguments, "stale_after_days", DEFAULT_STALE_AFTER_DAYS),
+        weeks=_int_argument(arguments, "weeks", DEFAULT_COHORT_WEEKS),
+        top=_int_argument(arguments, "top", DEFAULT_BREAKDOWN_TOP),
+        stale_limit=_int_argument(arguments, "stale_limit", DEFAULT_STALE_LIMIT),
+    )
+    report = await application_analytics(session, filters, options)
+    structured = _analytics_record(report.model_dump(mode="json"))
+    return ToolOutput(structured, render_analytics_text(report), report.summary.applications)
 
 
 # ---------------------------------------------------------------------------
@@ -1719,6 +1816,41 @@ _MATCH_OUTPUT: dict[str, Any] = _closed_object(
 
 _STAGE_VALUES = [stage.value for stage in PIPELINE_ORDER]
 _NULLABLE_STAGE: dict[str, Any] = _nullable({"type": "string", "enum": _STAGE_VALUES})
+_SCOPE_FILTER_ARGUMENTS: dict[str, Any] = {
+    "company": {
+        "type": "string",
+        "maxLength": 256,
+        "description": "Case-insensitive company substring.",
+    },
+    "q": {
+        "type": "string",
+        "maxLength": 200,
+        "description": "Space-separated terms; each must appear in the job title, company "
+        "or location, or in the application's notes or next action.",
+    },
+    "source": {
+        "type": "string",
+        "enum": [item.value for item in SourceType],
+        "description": "Only jobs captured by a source of this adapter type (see list_sources).",
+    },
+    "source_config_id": {**_ID_ARGUMENT, "description": "Only jobs captured by this source."},
+    "applied_after": {
+        "type": "string",
+        "maxLength": 64,
+        "description": "ISO-8601 date or instant; only applications with applied_at at or "
+        "after it (naive = UTC).",
+    },
+    "applied_before": {
+        "type": "string",
+        "maxLength": 64,
+        "description": "ISO-8601 date or instant; only applications with applied_at before it.",
+    },
+    "include_archived": {
+        "type": "boolean",
+        "default": False,
+        "description": "Include archived applications.",
+    },
+}
 _LIST_APPLICATIONS_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1729,17 +1861,7 @@ _LIST_APPLICATIONS_INPUT: dict[str, Any] = {
             "maxItems": len(_STAGE_VALUES),
             "description": 'Keep only these stages, e.g. ["applied", "interview"].',
         },
-        "company": {
-            "type": "string",
-            "maxLength": 256,
-            "description": "Case-insensitive company substring.",
-        },
-        "q": {
-            "type": "string",
-            "maxLength": 200,
-            "description": "Space-separated terms; each must appear in the job title, company "
-            "or location, or in the application's notes or next action.",
-        },
+        **_SCOPE_FILTER_ARGUMENTS,
         "follow_up": {
             "type": "string",
             "enum": [item.value for item in FollowUpFilter],
@@ -1752,11 +1874,6 @@ _LIST_APPLICATIONS_INPUT: dict[str, Any] = {
             "maximum": MAX_DUE_WITHIN_DAYS,
             "default": DUE_SOON_DAYS,
             "description": "Horizon of follow_up=due, in days.",
-        },
-        "include_archived": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include archived applications.",
         },
         "job_id": {**_ID_ARGUMENT, "description": "Only the application tracking this job."},
         "sort": {
@@ -1878,6 +1995,219 @@ _GET_APPLICATION_OUTPUT: dict[str, Any] = _closed_object(
     }
 )
 
+_NULLABLE_NUMBER: dict[str, Any] = _nullable({"type": "number"})
+_OPEN_STAGE_VALUES = [stage.value for stage in PIPELINE_ORDER[:4]]
+_RATE_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "numerator": _COUNT,
+        "denominator": {**_COUNT, "description": "n: the applications the rate is over."},
+        "rate": _NULLABLE_NUMBER,
+        "ci_low": _nullable({"type": "number"}, "Wilson 95% interval, lower bound."),
+        "ci_high": _nullable({"type": "number"}, "Wilson 95% interval, upper bound."),
+        "small_sample": {
+            "type": "boolean",
+            "description": f"True when n < {SMALL_SAMPLE_MIN_N}.",
+        },
+    }
+)
+_DAYS_SUMMARY_OUTPUT: dict[str, Any] = _closed_object(
+    {"n": _COUNT, "median_days": _NULLABLE_NUMBER, "p75_days": _NULLABLE_NUMBER}
+)
+_OPEN_DAYS_OUTPUT: dict[str, Any] = _closed_object(
+    {"n": _COUNT, "median_days": _NULLABLE_NUMBER, "max_days": _NULLABLE_NUMBER}
+)
+_STAGE_OUTPUT: dict[str, Any] = {"type": "string", "enum": _STAGE_VALUES}
+_ANALYTICS_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        **_SCOPE_FILTER_ARGUMENTS,
+        "as_of": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Count the history up to this instant (ISO-8601, 1900-01-01 to "
+            "9999-01-01 UTC; default now).",
+        },
+        "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "default": "UTC",
+            "description": "IANA time zone of the weekly cohorts, e.g. America/Los_Angeles.",
+        },
+        "stale_after_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_STALE_AFTER_DAYS,
+            "default": DEFAULT_STALE_AFTER_DAYS,
+            "description": "Days without a stage change that make an open application stale.",
+        },
+        "weeks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_COHORT_WEEKS,
+            "default": DEFAULT_COHORT_WEEKS,
+            "description": "Most recent ISO weeks in the cohort table.",
+        },
+        "top": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_BREAKDOWN_TOP,
+            "default": DEFAULT_BREAKDOWN_TOP,
+            "description": "Largest source and company groups kept in the breakdowns.",
+        },
+        "stale_limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": MAX_STALE_LIMIT,
+            "default": DEFAULT_STALE_LIMIT,
+            "description": "Stale applications listed (all of them are counted).",
+        },
+    },
+    "additionalProperties": False,
+}
+_BREAKDOWN_GROUP_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "key": _STRING,
+        "label": _STRING,
+        "applications": _COUNT,
+        "applied": _COUNT,
+        "response_rate": _RATE_OUTPUT,
+        "interview_rate": _RATE_OUTPUT,
+        "offer_rate": _RATE_OUTPUT,
+        "accepted": _COUNT,
+        "rejected": _COUNT,
+    }
+)
+_COHORT_WEEK_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "week": {"type": "string", "description": "ISO week, e.g. 2026-W49."},
+        "week_start": {"type": "string", "description": "Monday of the week (YYYY-MM-DD)."},
+        "tracked": _COUNT,
+        "applied": _COUNT,
+        "responded": _COUNT,
+        "response_rate": _RATE_OUTPUT,
+        "furthest_stage": _closed_object({stage.value: _COUNT for stage in PIPELINE_ORDER[1:5]}),
+        "rejected": _COUNT,
+    }
+)
+_STALE_APPLICATION_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "id": {"type": "integer"},
+        "job_id": {"type": "integer"},
+        "title": _STRING,
+        "company": _NULLABLE_STRING,
+        "stage": _STAGE_OUTPUT,
+        "entered_stage_at": _TIMESTAMP,
+        "days_in_stage": _COUNT,
+        "last_activity_at": _TIMESTAMP,
+        "applied_at": _NULLABLE_TIMESTAMP,
+    }
+)
+_ANALYTICS_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "as_of": _TIMESTAMP,
+        "timezone": _STRING,
+        "filters": _closed_object(
+            {
+                "company": _NULLABLE_STRING,
+                "q": _NULLABLE_STRING,
+                "source": _NULLABLE_STRING,
+                "source_config_id": _NULLABLE_INTEGER,
+                "applied_after": _NULLABLE_TIMESTAMP,
+                "applied_before": _NULLABLE_TIMESTAMP,
+                "include_archived": {"type": "boolean"},
+            }
+        ),
+        "summary": _closed_object(
+            {
+                "applications": _COUNT,
+                "applied": _COUNT,
+                "open": _COUNT,
+                "response_rate": _RATE_OUTPUT,
+                "interview_rate": _RATE_OUTPUT,
+                "offer_rate": _RATE_OUTPUT,
+            }
+        ),
+        "funnel": {
+            "type": "array",
+            "items": _closed_object(
+                {"stage": _STAGE_OUTPUT, "reached": _COUNT, "share_of_tracked": _NULLABLE_NUMBER}
+            ),
+        },
+        "conversions": {
+            "type": "array",
+            "items": _closed_object(
+                {
+                    "from_stage": _STAGE_OUTPUT,
+                    "to_stage": _STAGE_OUTPUT,
+                    "entered": _COUNT,
+                    "advanced": _COUNT,
+                    "still_open": _COUNT,
+                    "closed": _COUNT,
+                    "conversion": _RATE_OUTPUT,
+                }
+            ),
+        },
+        "response": _closed_object(
+            {
+                "applied": _COUNT,
+                "responded": _COUNT,
+                "positive": _COUNT,
+                "negative": _COUNT,
+                "awaiting": _COUNT,
+                "days_to_first_response": _DAYS_SUMMARY_OUTPUT,
+                "awaiting_days": _OPEN_DAYS_OUTPUT,
+            }
+        ),
+        "time_in_stage": {
+            "type": "array",
+            "items": _closed_object(
+                {"stage": _STAGE_OUTPUT, "closed": _DAYS_SUMMARY_OUTPUT, "open": _OPEN_DAYS_OUTPUT}
+            ),
+        },
+        "outcomes": _closed_object(
+            {
+                "in_progress": _closed_object({stage: _COUNT for stage in _OPEN_STAGE_VALUES[:3]}),
+                "offer_pending": _COUNT,
+                "accepted": _COUNT,
+                "rejected": _COUNT,
+                "rejected_at": _closed_object(
+                    {stage: _COUNT for stage in [*_OPEN_STAGE_VALUES, "unknown"]}
+                ),
+            }
+        ),
+        "breakdowns": {
+            "type": "array",
+            "items": _closed_object(
+                {
+                    "dimension": {
+                        "type": "string",
+                        "enum": [item.value for item in BreakdownDimension],
+                    },
+                    "groups": {"type": "array", "items": _BREAKDOWN_GROUP_OUTPUT},
+                    "omitted_groups": _COUNT,
+                    "omitted_applications": _COUNT,
+                }
+            ),
+        },
+        "cohorts": _closed_object(
+            {
+                "timezone": _STRING,
+                "weeks": {"type": "array", "items": _COHORT_WEEK_OUTPUT},
+                "applied_before_window": _COUNT,
+            }
+        ),
+        "stale": _closed_object(
+            {
+                "after_days": {"type": "integer"},
+                "count": _COUNT,
+                "applications": {"type": "array", "items": _STALE_APPLICATION_OUTPUT},
+                "truncated": {"type": "boolean"},
+            }
+        ),
+        "caveats": _STRING_LIST,
+    }
+)
+
 _SCHEDULE_KINDS = [kind.value for kind in ScheduleKind]
 _SCHEDULE_EVENT_KINDS = [kind.value for kind in ScheduleEventKind]
 _SCHEDULE_OUTPUT: dict[str, Any] = _closed_object(
@@ -1958,6 +2288,25 @@ _GET_SCHEDULE_OUTPUT: dict[str, Any] = _closed_object(
 
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
+        name="application_analytics",
+        title="Job-search analytics for tracked applications",
+        description=(
+            "Analyze the user's tracked applications from their recorded stage history (GET "
+            "/applications/analytics): funnel and stage-to-stage conversion; response, "
+            "interview and offer rates, each with n, a Wilson 95% interval and small_sample "
+            f"when n < {SMALL_SAMPLE_MIN_N}; days to first response (median, p75); time in "
+            "stage; outcomes and the stage rejections left; breakdowns by source, company, "
+            "score band, remote flag and stated pay; weekly cohorts in a time zone; stale "
+            "applications (no stage change for stale_after_days). Filters: company, q, "
+            "source, source_config_id, applied_after, applied_before, include_archived; "
+            "as_of replays the history up to an instant. The numbers describe the user's "
+            "own history, not causes. Read-only."
+        ),
+        input_schema=_ANALYTICS_INPUT,
+        output_schema=_ANALYTICS_OUTPUT,
+        handler=_application_analytics,
+    ),
+    ToolSpec(
         name="explain_job_score",
         title="Explain a job's score",
         description=(
@@ -2030,6 +2379,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         description=(
             "List the user's tracked job applications (saved → applied → interview → offer → "
             "accepted / rejected) with the filters of GET /applications: stage, company, q, "
+            "source, source_config_id, applied_after, applied_before, "
             "follow_up=overdue|due|scheduled|none, due_within_days, include_archived, job_id; "
             "sort=updated|created|next_action|applied|score; limit (max "
             f"{MAX_PAGE_SIZE}) and offset paging. Also returns per-stage board counts and "
