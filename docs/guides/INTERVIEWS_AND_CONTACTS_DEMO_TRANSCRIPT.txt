@@ -1,6 +1,6 @@
 $ export DATABASE_URL=sqlite+aiosqlite:///./interviews-demo.db
 $ python scripts/seed_demo_jobs.py
-seeded 8 jobs (run 99580836-6538-416c-ac39-326ff5824b31) into sqlite+aiosqlite:///./interviews-demo.db
+seeded 8 jobs (run 2f5260c3-d081-4218-9738-507d969869bf) into sqlite+aiosqlite:///./interviews-demo.db
 $ ENABLE_WORKER=false uvicorn autoapply_agent.main:app --port 8792 --log-level warning & API_PID=$!
 $ until curl -sf localhost:8792/health/ready > /dev/null; do sleep 0.2; done
 $ export CT='content-type: application/json'
@@ -48,18 +48,18 @@ $ curl -s localhost:8792/applications/1/events | jq -r '.[] | "\(.sequence) \(.e
 6 interview_updated {"status":{"from":"scheduled","to":"completed"},"outcome":{"from":"pending","to":"advanced"}}
 7 stage_changed interview
 $ curl -s localhost:8792/interviews/calendar.ics | perl -0pe 's/\r\n //g; s/\r//g' | grep -E '^(DTSTART|SUMMARY|STATUS|SEQUENCE)'
-DTSTART:20261215T173000Z
-SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
-STATUS:CONFIRMED
-SEQUENCE:0
-DTSTART:20261210T160000Z
-SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
-STATUS:CANCELLED
-SEQUENCE:1
 DTSTART:20261209T180000Z
 SUMMARY:Technical interview (round 1): System design - Senior Python Engineer at Acme Robotics
 STATUS:CONFIRMED
 SEQUENCE:1
+DTSTART:20261210T160000Z
+SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
+STATUS:CANCELLED
+SEQUENCE:1
+DTSTART:20261215T173000Z
+SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
+STATUS:CONFIRMED
+SEQUENCE:0
 $ curl -s 'localhost:8792/interviews/export?format=csv' | python3 -c 'import csv, sys; [print(*(r[i] for i in (0, 4, 7, 9, 10, 14, 18)), sep=" | ") for r in csv.reader(sys.stdin)]'
 interview_id | company | kind | status | outcome | local_start | interviewers
 1 | Acme Robotics | technical | completed | advanced | 2026-12-09T10:00-08:00 | Priya Nair (Engineering Manager)

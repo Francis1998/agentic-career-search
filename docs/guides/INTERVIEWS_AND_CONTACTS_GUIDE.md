@@ -109,7 +109,7 @@ to several applications with different relationships.
 | Field | Values |
 |---|---|
 | `kind` | `recruiter_screen`, `phone`, `technical`, `take_home`, `onsite`, `panel`, `final`, `other` |
-| `round` | 1-50; defaults to one past the application's highest round |
+| `round` | 1-50; defaults to one past the application's highest round (after round 50, send one: `422 round_limit`) |
 | `status` | `scheduled`, `rescheduled` (still happening, at a new time), `completed`, `cancelled`, `no_show` |
 | `outcome` | `pending`, `advanced`, `rejected`, `offer` |
 
@@ -277,7 +277,7 @@ Interview fields (`POST`; `PATCH` takes any of them):
 | `starts_at` | required | ISO-8601; with an offset an instant, without one wall-clock time in `timezone`; between 2000-01-01 and 730 days from now |
 | `timezone` | `UTC` | IANA name (≤ 64), e.g. `America/Los_Angeles`, `Europe/Berlin` |
 | `duration_minutes` | 60 | 1-10,080 (a week, for take-home windows) |
-| `round` | next | 1-50 |
+| `round` | next | 1-50; automatic numbering stops at 50 (`422 round_limit`) |
 | `title` | null | ≤ 200, one line (shown in the calendar title) |
 | `location` | null | ≤ 300, one line |
 | `meeting_url` | null | ≤ 1024, absolute `http`/`https` URL, no credentials |
@@ -311,7 +311,7 @@ Interview object: `id`, `application_id`, `round`, `kind`, `title`, `status`,
 | `application_id` | - | One application's rounds |
 | `contact_id` | - | Rounds this contact interviews on |
 | `include_archived` | false | Include rounds of archived applications |
-| `limit`, `offset` | 50, 0 | `limit` 1-500 (export: optional cap 1-100,000; calendar: 1-10,000, default 1,000, keeping the latest-starting rounds) |
+| `limit`, `offset` | 50, 0 | `limit` 1-500 (export: optional cap 1-100,000; calendar: 1-10,000, default 1,000, keeping the nearest rounds) |
 
 ### Export
 
@@ -327,8 +327,9 @@ JSON is an array of interview objects.
 ### Calendar feed
 
 `GET /interviews/calendar.ics` is an RFC 5545 calendar named `<APP_NAME> interviews` with
-one `VEVENT` per interview, latest start first, so its `limit` drops the oldest history
-and never a newly scheduled round:
+one `VEVENT` per interview: upcoming rounds soonest first, then past rounds most recent
+first, so its `limit` drops the oldest history and the most distant rounds, never the next
+ones:
 
 | Property | Value |
 |---|---|
@@ -340,6 +341,7 @@ and never a newly scheduled round:
 | `STATUS` | `CONFIRMED`, or `CANCELLED` for cancelled rounds (they stay in the feed so subscribers drop them) |
 | `SEQUENCE` | The interview's `sequence`: it grows with every recorded change, so updates replace the event |
 | `TRANSP` | `OPAQUE` (blocks time); cancelled rounds are `TRANSPARENT` |
+| `CREATED` / `LAST-MODIFIED` | When the interview was recorded / the latest change of the interview, its application (the stage shown) or an interviewer (name and title shown) |
 
 TEXT values are escaped (`\`, `;`, `,`, line breaks), other control characters dropped and
 lines folded at 75 octets without splitting UTF-8 characters, exactly like the follow-up
@@ -354,7 +356,7 @@ base URL (UIDs derive from it).
 | `404` | Unknown application, interview, contact or interviewer, or no such link | `"interview not found"`, `"interviewer contact 42 not found"` |
 | `409` | Another request changed the application meanwhile (nothing from this one is recorded; retry; see [concurrent requests](#concurrent-requests)) | `"application was changed by another request; retry"` |
 | `409` | Deleting a contact that is still linked or an interviewer | `"contact 2 is still linked to 1 application and listed as an interviewer on 2 interviews; ..."` |
-| `422` | Invalid input | types `timezone_invalid`, `local_time_nonexistent`, `starts_at_range`, `url_invalid`, `email_invalid`, `phone_invalid`, `tag_invalid`, `text_blank`, `text_control_characters`, `interview_outcome_status`, `timezone_without_start`, `field_not_nullable`, `update_empty`, `name_required`, `extra_forbidden`, plus FastAPI's own (`enum`, `string_too_long`, `greater_than_equal` ...) |
+| `422` | Invalid input | types `timezone_invalid`, `local_time_nonexistent`, `starts_at_range`, `round_limit`, `url_invalid`, `email_invalid`, `phone_invalid`, `tag_invalid`, `text_blank`, `text_control_characters`, `interview_outcome_status`, `timezone_without_start`, `field_not_nullable`, `update_empty`, `name_required`, `extra_forbidden`, plus FastAPI's own (`enum`, `string_too_long`, `greater_than_equal` ...) |
 
 ## MCP tools
 
@@ -411,18 +413,18 @@ a higher `SEQUENCE`, so a subscribed calendar removes it:
 
 ```text
 $ curl -s localhost:8792/interviews/calendar.ics | perl -0pe 's/\r\n //g; s/\r//g' | grep -E '^(DTSTART|SUMMARY|STATUS|SEQUENCE)'
-DTSTART:20261215T173000Z
-SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
-STATUS:CONFIRMED
-SEQUENCE:0
-DTSTART:20261210T160000Z
-SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
-STATUS:CANCELLED
-SEQUENCE:1
 DTSTART:20261209T180000Z
 SUMMARY:Technical interview (round 1): System design - Senior Python Engineer at Acme Robotics
 STATUS:CONFIRMED
 SEQUENCE:1
+DTSTART:20261210T160000Z
+SUMMARY:Phone interview (round 1) - Data Engineer at Hooli
+STATUS:CANCELLED
+SEQUENCE:1
+DTSTART:20261215T173000Z
+SUMMARY:Onsite interview (round 2) - Senior Python Engineer at Acme Robotics
+STATUS:CONFIRMED
+SEQUENCE:0
 $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
 {"detail":"contact 2 is still linked to 1 application and listed as an interviewer on 2 interviews; unlink it from those applications and remove it from those interviews' interviewer_contact_ids first"}  HTTP 409
 ```

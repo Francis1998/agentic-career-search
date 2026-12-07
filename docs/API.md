@@ -178,7 +178,7 @@ legal `path`) that you apply with `PATCH /applications/{id}`.
 | `GET` | `/interviews` | Across applications: `when=upcoming\|past\|all`, `days` (1–366 calendar days of `timezone`), `timezone`, `status` / `kind` / `outcome` (repeatable), `application_id`, `contact_id`, `include_archived`, `limit` 1–500 / `offset`; `X-Total-Count`, `X-Window-Start` / `X-Window-End` |
 | `GET` / `PATCH` / `DELETE` | `/interviews/{interview_id}` | One round; reschedule / record the result (bumps `sequence`); delete (`204`) |
 | `GET` | `/interviews/export?format=csv\|json` | Attachment (default `when=all`), CSV-injection safe, `X-Total-Count` |
-| `GET` | `/interviews/calendar.ics` | iCalendar feed (default `when=all`, latest start first, `limit` ≤ 10,000, default 1,000): UTC times, stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`; never notes, e-mail addresses or phone numbers |
+| `GET` | `/interviews/calendar.ics` | iCalendar feed (default `when=all`, nearest rounds first, `limit` ≤ 10,000, default 1,000): UTC times, stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`; never notes, e-mail addresses or phone numbers |
 
 - `POST /applications/{id}/interviews` body `{kind, starts_at, timezone?, duration_minutes?,
   round?, title?, location?, meeting_url?, status?, outcome?, notes?,
@@ -186,7 +186,7 @@ legal `path`) that you apply with `PATCH /applications/{id}`.
   `starts_at` with an offset is an instant, without one it is wall-clock time in the IANA
   `timezone` (default `UTC`; a spring-forward gap is `422 local_time_nonexistent`, a
   repeated hour is its first occurrence), 2000-01-01 to 730 days ahead; `duration_minutes`
-  1–10,080 (default 60); `round` 1–50 (default next); `meeting_url` http(s) only;
+  1–10,080 (default 60); `round` 1–50 (default next; `422 round_limit` after 50); `meeting_url` http(s) only;
   `status` `scheduled|rescheduled|completed|cancelled|no_show`, `outcome`
   `pending|advanced|rejected|offer` (`advanced`/`offer` need `completed`, `rejected` needs
   `completed`, `cancelled` or `no_show`); ≤ 20 interviewer contact ids (unknown → `404`).
