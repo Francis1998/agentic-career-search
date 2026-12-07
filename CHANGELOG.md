@@ -795,6 +795,17 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `reasoning_effort: none`.
 
 ### Fixed
+- Run schedules: `GET /schedules/preview` no longer answers `500` for an `after` on the
+  first or last day of the calendar. `CronExpression.iter_fires` / `next_fire` started
+  their search on the day before `after`'s local date, which raised `OverflowError` when
+  that date was 0001-01-01 (any time zone at `0001-01-01T00:00:00Z`, the instant Go's
+  zero `time.Time` and .NET's `DateTime.MinValue` serialize to) or when the zone's wall
+  clock was already past 9999-12-31 (`after=9999-12-31T23:00:00Z` in `Asia/Tokyo`); an
+  inclusive search at the first instant overflowed too. The search now starts no earlier
+  than 0001-01-01 and skips local times before 0001-01-01 00:00 UTC, so the preview lists
+  the first fires of the calendar, and near the end of year 9999 it returns the fires
+  that are left (possibly none) as it already did in UTC. Schedules themselves were not
+  affected: their `start_at` is 1970 or later.
 - Application tracker: writes that lose a race to another request are now the documented
   `409 application was changed by another request; retry` and change nothing. Each
   event's sequence was read inside the writer's own transaction, after its `UPDATE` had
