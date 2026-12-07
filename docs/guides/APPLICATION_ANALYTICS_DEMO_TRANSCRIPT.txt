@@ -1,0 +1,73 @@
+$ export DATABASE_URL=sqlite+aiosqlite:///./analytics-demo.db
+$ python scripts/seed_analytics_demo.py
+seeded 32 applications with ten weeks of stage history into sqlite+aiosqlite:///./analytics-demo.db
+$ ENABLE_WORKER=false uvicorn autoapply_agent.main:app --port 8406 --log-level warning &
+$ A=localhost:8406/applications/analytics
+$ curl -s $A | jq -r '.funnel[] | "\(.stage): \(.reached) (\(.share_of_tracked * 100 | round)% of tracked)"'
+saved: 32 (100% of tracked)
+applied: 29 (91% of tracked)
+interview: 12 (38% of tracked)
+offer: 2 (6% of tracked)
+accepted: 0 (0% of tracked)
+$ curl -s $A | jq -r '.conversions[] | "\(.from_stage) -> \(.to_stage): \(.advanced)/\(.entered), 95% CI \(.conversion.ci_low)-\(.conversion.ci_high), still open \(.still_open)"'
+saved -> applied: 29/32, 95% CI 0.7578-0.9676, still open 2
+applied -> interview: 12/29, 95% CI 0.2551-0.5926, still open 9
+interview -> offer: 2/12, 95% CI 0.047-0.448, still open 4
+offer -> accepted: 0/2, 95% CI 0.0-0.6576, still open 1
+$ curl -s $A | jq -c '.response | {responded, awaiting, days_to_first_response, awaiting_days}'
+{"responded":20,"awaiting":9,"days_to_first_response":{"n":20,"median_days":7.0,"p75_days":9.0},"awaiting_days":{"n":9,"median_days":30.33,"max_days":65.04}}
+$ curl -s $A | jq -r '.breakdowns[0].groups[] | "\(.label): interviews \(.interview_rate.numerator)/\(.applied), 95% CI \(.interview_rate.ci_low)-\(.interview_rate.ci_high), small_sample \(.interview_rate.small_sample)"'
+greenhouse: interviews 7/11, 95% CI 0.3538-0.8483, small_sample false
+lever: interviews 3/7, 95% CI 0.1582-0.7495, small_sample false
+workday: interviews 0/8, 95% CI 0.0-0.3244, small_sample false
+ashby: interviews 2/3, 95% CI 0.2077-0.9385, small_sample true
+$ curl -s $A | jq -r '.breakdowns[2].groups[] | "\(.label): offers \(.offer_rate.numerator)/\(.applied), interviews \(.interview_rate.numerator)/\(.applied)"'
+high (score >= 0.8): offers 2/10, interviews 9/10
+medium (0.65 <= score < 0.8): offers 0/14, interviews 2/14
+low (score < 0.65): offers 0/5, interviews 1/5
+$ curl -s "$A?timezone=America/Los_Angeles&weeks=6" | jq -r '.cohorts.weeks[] | "\(.week) applied \(.applied), responded \(.responded), reached interview \(.furthest_stage.interview + .furthest_stage.offer)"'
+2026-W44 applied 3, responded 2, reached interview 1
+2026-W45 applied 4, responded 3, reached interview 3
+2026-W46 applied 3, responded 3, reached interview 2
+2026-W47 applied 2, responded 1, reached interview 1
+2026-W48 applied 4, responded 1, reached interview 0
+2026-W49 applied 1, responded 1, reached interview 1
+$ curl -s "$A?stale_after_days=21" | jq -r '.stale | "\(.count) stale", (.applications[] | "  #\(.id) \(.stage) for \(.days_in_stage) days: \(.company)")'
+6 stale
+  #21 applied for 65 days: MegaCorp
+  #14 applied for 54 days: Oscorp
+  #23 applied for 51 days: Fabrikam
+  #25 applied for 37 days: Litware
+  #5 interview for 36 days: Umbrella Health
+  #26 applied for 30 days: Adatum
+$ curl -s "$A?format=markdown" | sed -n '7,13p'
+| Stage | Reached | Share of tracked | Conversion from previous stage |
+|---|---:|---:|---|
+| saved | 32 | 100.0% |  |
+| applied | 29 | 90.6% | 90.6% (95% CI 75.8-96.8%, n=32) |
+| interview | 12 | 37.5% | 41.4% (95% CI 25.5-59.3%, n=29) |
+| offer | 2 | 6.2% | 16.7% (95% CI 4.7-44.8%, n=12) |
+| accepted | 0 | 0.0% | 0.0% (95% CI 0.0-65.8%, n=2, small sample) |
+$ curl -s "$A?format=csv" | grep -E '"(summary|caveat)"' | head -5
+"summary","","","applications","32","","","","",""
+"summary","","","applied","29","","","","",""
+"summary","","","open","16","","","","",""
+"summary","","","response_rate","0.6897","20","29","0.5077","0.8272","false"
+"summary","","","interview_rate","0.4138","12","29","0.2551","0.5926","false"
+$ curl -s "$A?source=workday" | jq -c '.summary | {applied, response: .response_rate.rate, interview: .interview_rate.rate}'
+{"applied":8,"response":0.375,"interview":0.0}
+$ curl -s "$A?timezone=Mars/Base" -w '  HTTP %{http_code}\n'
+{"detail":[{"type":"value_error","loc":["query","timezone"],"msg":"unknown time zone 'Mars/Base'; use an IANA name such as America/Los_Angeles","input":"Mars/Base"}]}  HTTP 422
+$ M='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+$ echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"application_analytics\",\"arguments\":{\"stale_after_days\":21},$M}}" | career-search-mcp --database-url $DATABASE_URL | jq -r '.result.content[0].text'
+As of 2026-12-07T01:19:44Z: 32 tracked, 29 applied, 16 open.
+Funnel: saved 32 → applied 29 → interview 12 → offer 2 → accepted 0
+Response 69.0% (95% CI 50.8-82.7%, n=29); interview 41.4% (95% CI 25.5-59.3%, n=29); offer 6.9% (95% CI 1.9-22.0%, n=29).
+Days to first response: median 7, p75 9 (n=20); 9 awaiting.
+By source: greenhouse: interview 63.6% of 11; lever: interview 42.9% of 7; workday: interview 0.0% of 8; ashby: interview 66.7% of 3*
+By score band: high (score >= 0.8): interview 90.0% of 10; medium (0.65 <= score < 0.8): interview 14.3% of 14; low (score < 0.65): interview 20.0% of 5
+Stale (no stage change for 21+ days): 6 — #21 applied 65d, #14 applied 54d, #23 applied 51d, #25 applied 37d, #5 interview 36d
+Note: 38 of 74 rates rest on fewer than 5 applications (small_sample: true): read them as anecdotes, not trends.
+Note: 16 applications are still open and can still move, so the rates of recent applications can still rise.
+Note: Breakdowns and cohorts describe your own history: they show where responses, interviews and offers happened, not that a source, company, score band, remote flag or stated pay caused them.
+Note: rejected covers every closed outcome, including withdrawals you record as rejected, so response and rejection counts include them.
