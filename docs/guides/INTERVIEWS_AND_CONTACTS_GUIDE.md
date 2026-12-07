@@ -444,9 +444,10 @@ $ curl -s -X DELETE localhost:8792/contacts/2 -w '  HTTP %{http_code}\n'
   previous version can still read every timeline. The migration is idempotent, so a
   database created by app startup and stamped at the baseline upgrades cleanly.
 - `contacts` and `interviews` use SQLite `AUTOINCREMENT`: the id of a deleted interview
-  (its calendar UID) or contact (a timeline reference) is never reused, even after a
-  downgrade and a new upgrade (the upgrade seeds the counters from the ids the kept
-  timeline events mention).
+  (its calendar UID) or contact (a saved link or timeline reference) is never reused, even
+  after a downgrade: the downgrade keeps both id counters in `sqlite_sequence`, so the
+  tables continue from them when a new upgrade or app startup creates them again (the
+  upgrade also checks the ids the kept timeline events mention).
 
 ## How it fits with the rest of the project
 
