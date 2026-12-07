@@ -232,3 +232,12 @@ def test_csv_echoes_the_exact_as_of_it_was_computed_for(client: TestClient) -> N
     rows = list(csv.reader(io.StringIO(response.text)))
     as_of = next(row[4] for row in rows if row[0] == "report" and row[3] == "as_of")
     assert datetime.fromisoformat(as_of) == datetime(2030, 1, 1, 12, 0, 0, 900_000, tzinfo=UTC)
+
+
+def test_markdown_shows_the_exact_as_of_it_was_computed_for(client: TestClient) -> None:
+    text = client.get(
+        "/applications/analytics",
+        params={"format": "markdown", "as_of": "2030-01-01T12:00:00.9Z"},
+    ).text
+
+    assert "As of 2030-01-01T12:00:00.900000Z ·" in text
