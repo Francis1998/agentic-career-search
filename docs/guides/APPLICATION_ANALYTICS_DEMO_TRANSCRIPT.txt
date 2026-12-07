@@ -60,12 +60,12 @@ $ curl -s "$A?timezone=Mars/Base" -w '  HTTP %{http_code}\n'
 {"detail":[{"type":"value_error","loc":["query","timezone"],"msg":"unknown time zone 'Mars/Base'; use an IANA name such as America/Los_Angeles","input":"Mars/Base"}]}  HTTP 422
 $ M='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
 $ echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"application_analytics\",\"arguments\":{\"stale_after_days\":21},$M}}" | career-search-mcp --database-url $DATABASE_URL | jq -r '.result.content[0].text'
-As of 2026-12-07T01:19:44Z: 32 tracked, 29 applied, 16 open.
+As of 2026-12-07T01:56:40Z: 32 tracked, 29 applied, 16 open.
 Funnel: saved 32 → applied 29 → interview 12 → offer 2 → accepted 0
 Response 69.0% (95% CI 50.8-82.7%, n=29); interview 41.4% (95% CI 25.5-59.3%, n=29); offer 6.9% (95% CI 1.9-22.0%, n=29).
 Days to first response: median 7, p75 9 (n=20); 9 awaiting.
-By source: greenhouse: interview 63.6% of 11; lever: interview 42.9% of 7; workday: interview 0.0% of 8; ashby: interview 66.7% of 3*
-By score band: high (score >= 0.8): interview 90.0% of 10; medium (0.65 <= score < 0.8): interview 14.3% of 14; low (score < 0.65): interview 20.0% of 5
+By source: greenhouse: interview 63.6% (95% CI 35.4-84.8%, n=11); lever: interview 42.9% (95% CI 15.8-75.0%, n=7); workday: interview 0.0% (95% CI 0.0-32.4%, n=8); ashby: interview 66.7% (95% CI 20.8-93.8%, n=3, small sample)
+By score band: high (score >= 0.8): interview 90.0% (95% CI 59.6-98.2%, n=10); medium (0.65 <= score < 0.8): interview 14.3% (95% CI 4.0-39.9%, n=14); low (score < 0.65): interview 20.0% (95% CI 3.6-62.5%, n=5)
 Stale (no stage change for 21+ days): 6 — #21 applied 65d, #14 applied 54d, #23 applied 51d, #25 applied 37d, #5 interview 36d
 Note: 38 of 74 rates rest on fewer than 5 applications (small_sample: true): read them as anecdotes, not trends.
 Note: 16 applications are still open and can still move, so the rates of recent applications can still rise.

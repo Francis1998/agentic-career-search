@@ -535,7 +535,7 @@ is `{numerator, denominator, rate, ci_low, ci_high, small_sample}` (Wilson 95 % 
 `top` (default 10) and `stale_limit` (default 20). The text content is a short summary:
 
 ```text
-As of 2026-12-07T01:19:44Z: 32 tracked, 29 applied, 16 open.
+As of 2026-12-07T01:56:40Z: 32 tracked, 29 applied, 16 open.
 Funnel: saved 32 → applied 29 → interview 12 → offer 2 → accepted 0
 Response 69.0% (95% CI 50.8-82.7%, n=29); interview 41.4% (95% CI 25.5-59.3%, n=29); offer 6.9% (95% CI 1.9-22.0%, n=29).
 ```

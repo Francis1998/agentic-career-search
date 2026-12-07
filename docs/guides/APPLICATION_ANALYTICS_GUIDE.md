@@ -163,11 +163,12 @@ Errors use FastAPI's shape, `{"detail": [{"type", "loc", "msg", "input"}]}` with
 | `as_of` before 1900-01-01 or after 9999-01-01 UTC | `["query", "as_of"]` | `value_error` |
 | Unknown `source`, out-of-range number, unknown `format` | the parameter | FastAPI's own |
 
-Response (`format=json`, abridged from the demo):
+Response (`format=json`, abridged from the demo database with `as_of=2026-12-07T01:56:40Z`;
+without `as_of` the echoed instant keeps its microseconds):
 
 ```json
 {
-  "as_of": "2026-12-07T01:19:44Z",
+  "as_of": "2026-12-07T01:56:40Z",
   "timezone": "UTC",
   "filters": {"company": null, "q": null, "source": null, "source_config_id": null,
               "applied_after": null, "applied_before": null, "include_archived": false},
@@ -260,11 +261,11 @@ wrapped here and its `_meta` shortened to `{...}`):
 ```text
 $ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"application_analytics",
   "arguments":{"stale_after_days":21},"_meta":{...}}}' | career-search-mcp --database-url $DATABASE_URL
-As of 2026-12-07T01:19:44Z: 32 tracked, 29 applied, 16 open.
+As of 2026-12-07T01:56:40Z: 32 tracked, 29 applied, 16 open.
 Funnel: saved 32 → applied 29 → interview 12 → offer 2 → accepted 0
 Response 69.0% (95% CI 50.8-82.7%, n=29); interview 41.4% (95% CI 25.5-59.3%, n=29); offer 6.9% (95% CI 1.9-22.0%, n=29).
 Days to first response: median 7, p75 9 (n=20); 9 awaiting.
-By source: greenhouse: interview 63.6% of 11; lever: interview 42.9% of 7; workday: interview 0.0% of 8; ashby: interview 66.7% of 3*
+By source: greenhouse: interview 63.6% (95% CI 35.4-84.8%, n=11); lever: interview 42.9% (95% CI 15.8-75.0%, n=7); workday: interview 0.0% (95% CI 0.0-32.4%, n=8); ashby: interview 66.7% (95% CI 20.8-93.8%, n=3, small sample)
 Stale (no stage change for 21+ days): 6 — #21 applied 65d, #14 applied 54d, #23 applied 51d, #25 applied 37d, #5 interview 36d
 Note: 38 of 74 rates rest on fewer than 5 applications (small_sample: true): read them as anecdotes, not trends.
 ```
