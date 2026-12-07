@@ -107,7 +107,7 @@ async def test_list_interviews_shows_upcoming_rounds_with_local_times(
     assert len(interview["notes"]) == LIST_NOTES_PREVIEW_CHARS + 1
     assert interview["stage_suggestion"]["path"] == ["interview"]
     text = result["content"][0]["text"]
-    assert text.startswith("1 upcoming interview (")
+    assert text.startswith("1 upcoming interview (from ")
     assert "technical round 1" in text and "with Ana Ruiz, Sam Lee" in text
     assert "stage could move to interview" in text
 
@@ -160,13 +160,14 @@ async def test_list_interviews_filters_past_all_archived_and_interviewers(
 async def test_list_interviews_pages_and_rejects_bad_arguments(
     server: CareerSearchMcpServer,
 ) -> None:
-    first = _structured(
-        await result_of(server, "list_interviews", {"when": "all", "limit": 1}), "list_interviews"
-    )
+    page = await result_of(server, "list_interviews", {"when": "all", "limit": 1})
+    first = _structured(page, "list_interviews")
     bad_zone = await result_of(server, "list_interviews", {"timezone": "Atlantis/<script>"})
     bad_status = await result_of(server, "list_interviews", {"status": ["maybe"]})
 
     assert first["next_offset"] == 1
+    assert page["content"][0]["text"].startswith("3 interviews (any time); showing 1-1:")
+    assert "call list_interviews again with offset=1" in page["content"][0]["text"]
     assert bad_zone["isError"] is True
     assert "<script>" not in bad_zone["content"][0]["text"]
     assert "IANA time zone" in bad_zone["content"][0]["text"]

@@ -1267,6 +1267,16 @@ def _interview_line(record: dict[str, Any]) -> str:
     return line
 
 
+def _window_text(start: str | None, end: str | None) -> str:
+    """``between A and B`` / ``from A`` / ``before B`` / ``any time``."""
+
+    if start and end:
+        return f"between {start} and {end}"
+    if start:
+        return f"from {start}"
+    return f"before {end}" if end else "any time"
+
+
 def _tool_zone(arguments: dict[str, Any]) -> ZoneInfo:
     """The ``timezone`` argument as a zone (the message never echoes the argument)."""
 
@@ -1313,15 +1323,13 @@ async def _list_interviews(session: AsyncSession, arguments: dict[str, Any]) -> 
         "window_end": _timestamp(page.window_end),
         "interviews": records,
     }
-    window = " to ".join(
-        [structured["window_start"] or "the beginning", structured["window_end"] or "any time"]
-    )
+    window = _window_text(structured["window_start"], structured["window_end"])
+    scope = "" if filters.when is InterviewWhen.ALL else f"{filters.when.value} "
     lines: list[str] = []
     if records:
         noun = "interview" if page.total == 1 else "interviews"
         lines.append(
-            f"{page.total} {filters.when.value} {noun} ({window}); showing "
-            f"{offset + 1}-{offset + len(records)}:"
+            f"{page.total} {scope}{noun} ({window}); showing {offset + 1}-{offset + len(records)}:"
         )
         lines.extend(_interview_line(record) for record in records)
         if structured["next_offset"] is not None:
@@ -1331,7 +1339,7 @@ async def _list_interviews(session: AsyncSession, arguments: dict[str, Any]) -> 
     elif page.total:
         lines.append(f"{page.total} interviews match, but offset {offset} is past the end.")
     else:
-        lines.append(f"No {filters.when.value} interviews match ({window}).")
+        lines.append(f"No {scope}interviews match ({window}).")
     return ToolOutput(structured, "\n".join(lines), len(records))
 
 
