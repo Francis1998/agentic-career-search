@@ -238,6 +238,10 @@ class JsonLdAdapter(CareerSourceAdapter):
             if not ref or ref.startswith("_:"):
                 continue
             try:
+                reference = urlsplit(ref)
+                # urljoin would lend the board's host to a malformed absolute "https://".
+                if reference.scheme and not reference.hostname:
+                    continue
                 url = urljoin(base_url, ref)
                 parsed = urlsplit(url)
                 if parsed.scheme in {"http", "https"} and parsed.hostname:

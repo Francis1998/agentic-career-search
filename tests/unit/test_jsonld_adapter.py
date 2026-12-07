@@ -187,6 +187,27 @@ def test_wrapped_posting_urls_resolve_before_deduplication() -> None:
     ]
 
 
+def test_hostless_absolute_urls_do_not_hide_valid_posting_links() -> None:
+    board = "https://board.example/careers/list"
+    html = """
+    <script type="application/ld+json">
+    [
+      {"@type":"JobPosting", "title":"First", "url":["https://", "/jobs/one"]},
+      {"@type":"JobPosting", "title":"Second",
+       "url":[{"@id":"https:/broken"}, "//jobs.example/two"]},
+      {"@type":"JobPosting", "title":"No link", "url":"https:/broken"}
+    ]
+    </script>
+    """
+    jobs = JsonLdAdapter("test-agent")._parse_html(board, html, max_jobs=10)
+
+    assert [job.url for job in jobs] == [
+        "https://board.example/jobs/one",
+        "https://jobs.example/two",
+        board,
+    ]
+
+
 URLLESS_POSTINGS_HTML = """
 <script type="application/ld+json">
 [
