@@ -1836,14 +1836,12 @@ _SCOPE_FILTER_ARGUMENTS: dict[str, Any] = {
     "source_config_id": {**_ID_ARGUMENT, "description": "Only jobs captured by this source."},
     "applied_after": {
         "type": "string",
-        "format": "date-time",
         "maxLength": 64,
         "description": "ISO-8601 date or instant; only applications with applied_at at or "
         "after it (naive = UTC).",
     },
     "applied_before": {
         "type": "string",
-        "format": "date-time",
         "maxLength": 64,
         "description": "ISO-8601 date or instant; only applications with applied_at before it.",
     },
@@ -2025,7 +2023,6 @@ _ANALYTICS_INPUT: dict[str, Any] = {
         **_SCOPE_FILTER_ARGUMENTS,
         "as_of": {
             "type": "string",
-            "format": "date-time",
             "maxLength": 64,
             "description": "Count the history up to this instant (ISO-8601, 1900-01-01 to "
             "9999-01-01 UTC; default now).",
