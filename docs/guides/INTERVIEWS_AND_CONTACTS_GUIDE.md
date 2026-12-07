@@ -189,6 +189,17 @@ Editing interview `notes` alone records no event (notes are a scratchpad, like t
 application's). Each recorded interview change also bumps the interview's `sequence`,
 which becomes the calendar `SEQUENCE`.
 
+### Concurrent requests
+
+Every write that records an event takes the application's next timeline sequence, so
+when two requests change the same application at once, the one that loses is a
+`409 application was changed by another request; retry` and records nothing (exactly
+like `PATCH /applications/{id}`). A request whose interview, link or contact was removed
+by another request meanwhile gets the usual `404`, and a contact is never deleted while a
+link or interviewer row that another request just wrote still uses it. Edits that record
+no event (`notes` alone, and contact fields) are last-write-wins, like the application's
+`notes`.
+
 ## HTTP API reference
 
 Errors use the tracker's shapes: `{"detail": "..."}` for `404` / `409` and FastAPI's list
@@ -339,7 +350,7 @@ one stable base URL (UIDs derive from it).
 | Status | When | Example `detail` |
 |---|---|---|
 | `404` | Unknown application, interview, contact or interviewer, or no such link | `"interview not found"`, `"interviewer contact 42 not found"` |
-| `409` | Another request changed the application meanwhile (nothing from this one is recorded; retry) | `"application was changed by another request; retry"` |
+| `409` | Another request changed the application meanwhile (nothing from this one is recorded; retry; see [concurrent requests](#concurrent-requests)) | `"application was changed by another request; retry"` |
 | `409` | Deleting a contact that is still linked or an interviewer | `"contact 2 is still linked to 1 application and listed as an interviewer on 2 interviews; ..."` |
 | `422` | Invalid input | types `timezone_invalid`, `local_time_nonexistent`, `starts_at_range`, `url_invalid`, `email_invalid`, `phone_invalid`, `tag_invalid`, `text_blank`, `text_control_characters`, `interview_outcome_status`, `timezone_without_start`, `field_not_nullable`, `update_empty`, `name_required`, `extra_forbidden`, plus FastAPI's own (`enum`, `string_too_long`, `greater_than_equal` ...) |
 
