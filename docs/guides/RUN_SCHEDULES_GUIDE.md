@@ -324,7 +324,10 @@ first, paused schedules last. `X-Total-Count` holds the number of matches.
 ### `GET /schedules/preview`
 
 Query: `cron` (required), `timezone` (default `UTC`), `count` (1–20, default 5), `after`
-(RFC 3339, default now). Same rules as `POST /schedules`; saves nothing.
+(RFC 3339, default now). Same rules as `POST /schedules`; saves nothing. Any `after` in
+the supported UTC range works, including `0001-01-01T00:00:00Z` (Go's zero `time.Time`,
+.NET's `DateTime.MinValue`); fires never go past the end of year 9999, so the list is
+shorter (or empty) near it.
 
 ```json
 {"cron": "30 2 * * *", "timezone": "America/Los_Angeles", "min_gap_minutes": 1440,

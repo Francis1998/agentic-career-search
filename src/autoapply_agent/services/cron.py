@@ -183,14 +183,16 @@ class CronExpression:
 
         Yields:
             Increasing aware UTC instants, for at most one 400-year calendar cycle after
-            ``after`` (and never past the end of year 9999).
+            ``after`` (and never past the end of year 9999). ``after`` may lie anywhere
+            in the UTC range, also on its first and last days; local times that fall
+            outside years 1-9999 in UTC are left out.
         """
 
         last = _as_utc(after)
-        if inclusive:
-            last -= timedelta(microseconds=1)
-        # One day earlier: a fall-back transition at midnight can move the local date back.
-        first_day = last.astimezone(zone).date() - timedelta(days=1)
+        include_last = inclusive
+        first_day = _first_local_day(last, zone)
+        if first_day is None:
+            return
         for offset in range(SEARCH_HORIZON_DAYS + 2):
             try:
                 day = first_day + timedelta(days=offset)
@@ -202,10 +204,12 @@ class CronExpression:
                 try:
                     instant = resolve_local(day, minute_of_day, zone)
                 except OverflowError:
-                    return
-                if instant is not None and instant > last:
+                    if day == date.min:
+                        continue  # before 0001-01-01 00:00 UTC, so before ``after`` too
+                    return  # past the end of year 9999 in UTC, like every later fire
+                if instant is not None and (instant > last or (include_last and instant == last)):
                     yield instant
-                    last = instant
+                    last, include_last = instant, False
 
     def next_fire(
         self, after: datetime, zone: ZoneInfo, *, inclusive: bool = False
@@ -213,7 +217,8 @@ class CronExpression:
         """Return the first fire instant after ``after`` (or at it when ``inclusive``).
 
         Returns:
-            Aware UTC instant, or None when nothing fires within a 400-year cycle.
+            Aware UTC instant, or None when nothing fires within a 400-year cycle (or
+            before the end of year 9999).
         """
 
         return next(self.iter_fires(after, zone, inclusive=inclusive), None)
@@ -243,6 +248,22 @@ def _as_utc(value: datetime) -> datetime:
     """Aware UTC copy of ``value`` (naive values are UTC)."""
 
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _first_local_day(instant: datetime, zone: ZoneInfo) -> date | None:
+    """First local date a fire search after ``instant`` looks at.
+
+    The day before ``instant``'s local date, as a fall-back transition at midnight can
+    move the local date back, but never before 0001-01-01. None when the wall clock of
+    ``zone`` is already past 9999-12-31 at ``instant``, so no later local time exists.
+    """
+
+    try:
+        local_day = instant.astimezone(zone).date()
+    except OverflowError:
+        # Within a day of the calendar's ends, the local date can fall outside it.
+        return date.min if instant.year == 1 else None
+    return local_day - timedelta(days=1) if local_day > date.min else local_day
 
 
 def _check_possible(fields: tuple[frozenset[int], ...], day_or: bool) -> None:

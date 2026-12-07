@@ -333,6 +333,30 @@ def test_preview_dry_runs_an_expression(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
+    ("params", "upcoming"),
+    [
+        # Go's zero time.Time and .NET's DateTime.MinValue serialize to this instant.
+        (
+            {"cron": "@daily", "after": "0001-01-01T00:00:00Z", "count": 2},
+            [
+                {"at": "0001-01-02T00:00:00Z", "local": "0001-01-02T00:00:00+00:00"},
+                {"at": "0001-01-03T00:00:00Z", "local": "0001-01-03T00:00:00+00:00"},
+            ],
+        ),
+        # Already 10000-01-01 08:00 in Tokyo: no fire is left in the calendar.
+        ({"cron": "@daily", "timezone": "Asia/Tokyo", "after": "9999-12-31T23:00:00Z"}, []),
+    ],
+)
+def test_preview_after_the_first_or_last_day_of_the_calendar(
+    client: TestClient, params: dict[str, Any], upcoming: list[dict[str, str]]
+) -> None:
+    response = client.get("/schedules/preview", params=params)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["upcoming"] == upcoming
+
+
+@pytest.mark.parametrize(
     ("params", "error_type", "loc"),
     [
         ({"cron": "30 2 * *"}, "cron_invalid", ["query", "cron"]),
