@@ -57,8 +57,8 @@ advisor that never reads the tracked history.
 ## Quickstart
 
 Offline, from the repository root (the seed replays 32 histories through the tracker with
-timestamps over the last ten weeks; it refuses a database that already holds jobs, runs,
-sources or applications, so use a new file):
+timestamps over the last ten weeks; it refuses a database that already holds any data,
+including run schedules, so use a new file):
 
 ```bash
 export DATABASE_URL=sqlite+aiosqlite:///./analytics-demo.db
