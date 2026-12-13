@@ -281,10 +281,12 @@ class LLMEnrichmentService:
 
     @staticmethod
     def _extract_text_from_parts(parts: list[dict[str, object]]) -> str | None:
-        """Extract text field from Gemini part list."""
+        """Extract visible answer text from a Gemini part list, skipping thought summaries."""
 
         text_segments: list[str] = []
         for part in parts:
+            if not isinstance(part, dict) or part.get("thought") is True:
+                continue
             text_value = part.get("text")
             if isinstance(text_value, str) and text_value.strip():
                 text_segments.append(text_value.strip())
