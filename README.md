@@ -172,6 +172,15 @@ curl -sS 'localhost:8000/interviews?days=14&timezone=America/Los_Angeles' | jq -
 zones and DST, upcoming / past windows, stage suggestions, every endpoint, the calendar
 feed, exports, the MCP tools and privacy.
 
+### Multi-Year Offer Comparison Workbench
+
+Compare competing offers side-by-side (`POST /offers/compare`) across custom 4-year equity
+vesting schedules (`[25,25,25,25]` vs `[5,15,40,40]`), COL normalization, configurable
+preference weights, automatic vesting/deadline risk flags, and JSON / Markdown / OWASP-safe
+CSV exports ([OFFER_WORKBENCH_GUIDE.md](docs/guides/OFFER_WORKBENCH_GUIDE.md)).
+
+![Multi-year offer comparison workbench — real terminal session](assets/demo/offer-workbench.gif)
+
 See what each job pays: discovery captures the range a posting states (schema.org
 `baseSalary`, or text such as "$120k–$150k" or "$45/hr"), annualized in one ISO 4217
 currency, never guessed. Filter, sort and export by it:
@@ -254,6 +263,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Application tracker | `/applications`: persistent pipeline `saved → applied → interview → offer → accepted/rejected` on one state machine (illegal moves `409`), append-only timeline, follow-ups (overdue/due), board, CSV/JSONL export, iCalendar follow-up feed; MCP `list_applications` / `get_application`; never submits anything | [Application tracker guide](docs/guides/APPLICATION_TRACKER_GUIDE.md) |
 | Application analytics | `GET /applications/analytics`: funnel and stage-to-stage conversion, response / interview / offer rates with n, Wilson 95 % intervals and small-sample flags, days to first response (median, p75), time in stage, outcomes, breakdowns by source, company, score band, remote and stated pay, weekly cohorts in your time zone, stale applications; `as_of` replay, JSON / tidy CSV / Markdown; MCP `application_analytics`; never implies causation | [Application analytics guide](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) |
 | Interviews & contacts | `/interviews`, `/contacts`: interview rounds per application (kind, start in an IANA time zone with DST gaps refused, duration, place or meeting link, interviewers, status, outcome), a contacts book linked to applications with a relationship, upcoming / past windows in local calendar days, CSV/JSON export and an RFC 5545 interview feed (stable UIDs, `SEQUENCE`, `STATUS:CANCELLED`); timeline events and stage suggestions, never automatic moves; MCP `list_interviews` / `list_contacts` | [Interviews and contacts guide](docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md) |
+| Offer workbench | `POST /offers/compare`: side-by-side comparison of 2–20 offers with 4-year custom vesting schedules, COL normalization, configurable comp/cash/PTO/work-mode weights, vesting-cliff & deadline risk flags, and JSON / Markdown / OWASP-safe CSV export | [Offer workbench guide](docs/guides/OFFER_WORKBENCH_GUIDE.md) |
 | Run schedules | `/schedules`: recurring discovery runs every N minutes (≥ 15) or on a 5-field cron in an IANA time zone (DST gaps skipped, repeated hours fire once); overlap `skip` / `buffer_one`, missed fires coalesced into one run, pause with a note, trigger now, deterministic jitter, exactly-once claims, append-only history, cron preview; MCP `list_schedules` / `get_schedule`; discovery only | [Run schedules guide](docs/guides/RUN_SCHEDULES_GUIDE.md) |
 | AI assistants (MCP) | Read-only stdio MCP server: search, decision traces, plain-language score explanations, runs and events; audit log with hashed arguments | [MCP server guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | LLM enrichment | Optional summaries from GPT-6 / 6.2, Claude 5.5 / Fable 5.2, Gemini 3.8 / 4 or Kimi K3.1 models | [CONFIGURATION.md](CONFIGURATION.md) |
@@ -365,6 +375,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | [docs/guides/APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md) | Application tracker: pipeline stages, timeline, follow-ups, board, CSV and calendar exports, MCP |
 | [docs/guides/APPLICATION_ANALYTICS_GUIDE.md](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) | Application analytics: metric definitions, funnel, Wilson intervals, response times, breakdowns, cohorts, stale applications, CSV / Markdown, MCP |
 | [docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md](docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md) | Interviews and contacts: rounds in IANA time zones, upcoming windows, stage suggestions, contacts linked to applications, calendar feed, exports, MCP |
+| [docs/guides/OFFER_WORKBENCH_GUIDE.md](docs/guides/OFFER_WORKBENCH_GUIDE.md) | Offer comparison workbench: 4-year vesting schedules, COL adjustment, weighted ranking, risk flags, Markdown & CSV exports |
 | [docs/guides/PAY_TRANSPARENCY_GUIDE.md](docs/guides/PAY_TRANSPARENCY_GUIDE.md) | Pay transparency: captured pay ranges, annualization, currency rules, salary filters and sort, exports, MCP |
 | [docs/guides/RUN_SCHEDULES_GUIDE.md](docs/guides/RUN_SCHEDULES_GUIDE.md) | Run schedules: interval / cron cadences, time zones and DST, overlap and misfire semantics, pause / resume / trigger, history, MCP |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, run lifecycle, events |
