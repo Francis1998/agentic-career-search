@@ -16,9 +16,9 @@ from autoapply_agent.core.config import Settings
 _MAX_OUTPUT_TOKENS = 1024
 _GEMINI_GENERATION = re.compile(r"^gemini-(\d+)")
 # OpenAI models that cannot turn reasoning off: the API rejects reasoning_effort
-# "none", and OpenAI's GPT-6.2 migration guide says to send "low" instead of "none"
-# or "minimal". Gateway ids such as "openai/gpt-6.2-sol" match too.
-_GPT_ALWAYS_REASONS = re.compile(r"(?:^|/)gpt-(?:6\.2|6\.1-sol|6-astra)(?:-|$)")
+# "none", and OpenAI's GPT-6.2/6.3 migration guides say to send "low" instead of "none"
+# or "minimal". Gateway ids such as "openai/gpt-6.3-astra" match too.
+_GPT_ALWAYS_REASONS = re.compile(r"(?:^|/)gpt-(?:6\.[2-9]|6\.1-sol|6-astra)(?:-|$)")
 _GPT_EFFORTS_BELOW_LOW = frozenset({"none", "minimal"})
 
 

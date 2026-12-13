@@ -216,7 +216,15 @@ def test_gpt_6_requests_use_reasoning_effort_and_completion_token_budget(
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "openai/gpt-6.2-sol"],
+    [
+        "gpt-6.3-astra",
+        "openai/gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "openai/gpt-6.2-sol",
+    ],
 )
 def test_gpt_models_that_always_reason_get_low_effort_without_sampling(
     monkeypatch: MonkeyPatch, model: str
