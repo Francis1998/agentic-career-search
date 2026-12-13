@@ -354,6 +354,9 @@ def test_gemini_thought_summary_parts_do_not_leak_into_enrichment_summary(
 
     assert result is not None
     assert result.summary == "Strong backend fit for Python systems."
-    assert LLMEnrichmentService._extract_text_from_parts(
-        [{"thought": True, "text": "Only internal reasoning before truncation."}]
-    ) is None
+    assert (
+        LLMEnrichmentService._extract_text_from_parts(
+            [{"thought": True, "text": "Only internal reasoning before truncation."}]
+        )
+        is None
+    )
