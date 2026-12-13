@@ -30,8 +30,8 @@ copy or edit `.env.example` for the demo.
 | `CLAUDE_MODEL` | `claude-haiku-5-5` | Claude model; `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` take the same request shape |
 | `CLAUDE_EFFORT` | `low` | Claude `output_config.effort` (`low`…`max`); empty omits it |
 | `OPENAI_API_KEY` | _empty_ | GPT / OpenAI-compatible API key |
-| `OPENAI_MODEL` | `gpt-6-luna` | GPT model name; OpenAI's newest are `gpt-6.2-sol` (everyday work) and `gpt-6.2-astra` (hardest tasks) |
-| `OPENAI_REASONING_EFFORT` | `none` | `reasoning_effort` (`none`, `low`…`max`); `temperature` is only sent with `none`; empty omits both. `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason: they get `low` instead of `none` or `minimal` |
+| `OPENAI_MODEL` | `gpt-6-luna` | GPT model name; OpenAI's current flagships are `gpt-6.3-astra` (hardest tasks, verified 2026-12-13) and `gpt-6.2-sol` (everyday work) |
+| `OPENAI_REASONING_EFFORT` | `none` | `reasoning_effort` (`none`, `low`…`max`); `temperature` is only sent with `none`; empty omits both. `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason: they get `low` instead of `none` or `minimal` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
 | `PRIORITY_ALERT_WEBHOOK_ENABLED` | `false` | Allow the [webhook helper](docs/guides/PRIORITY_ALERT_WEBHOOK_GUIDE.md) to POST high-tier alerts when explicitly called; the worker does not call it |
 | `PRIORITY_ALERT_WEBHOOK_URL` | _empty_ | Slack/Discord/custom webhook URL |
@@ -118,7 +118,8 @@ and Google's [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-ne
 | Model (release) | Setting | Context / max output | Standard price per 1M tokens | Request shape here |
 |---|---|---|---|---|
 | GPT-6.2 Sol (2026-11-17) | `OPENAI_MODEL=gpt-6.2-sol` | 1,050,000 (922,000 input) / 128,000 | $2 input, $0.10 cached input, $2.50 cache writes, $10 output | `reasoning_effort: low` for `none` / `minimal`, no `temperature`; supersedes `gpt-6.1-sol` at the same price |
-| GPT-6.2 Astra (2026-11-17) | `OPENAI_MODEL=gpt-6.2-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Same as GPT-6.2 Sol; supersedes `gpt-6-astra` ($10 / $50) |
+| GPT-6.3 Astra (verified 2026-12-13) | `OPENAI_MODEL=gpt-6.3-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Current OpenAI flagship with persistent reasoning on Responses API; supersedes `gpt-6.2-astra` and `gpt-6-astra` |
+| GPT-6.2 Astra (2026-11-17) | `OPENAI_MODEL=gpt-6.2-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Superseded by `gpt-6.3-astra`; still served and accepted |
 | Gemini 4 Neon (GA 2026-11-18) | `GEMINI_MODEL=gemini-4-neon` | 1,048,576 shared by input, thinking and output / 65,536 per synchronous request | $3 input, $15 output (including thinking), $0.15 implicit caching | `thinkingLevel: LOW` (Neon defaults to `high`), Google's default output limit, no sampling parameters |
 
 - GPT-6.2 requests with more than 272K input tokens pay twice the input and cache rates
