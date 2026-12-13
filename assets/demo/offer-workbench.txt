@@ -1,0 +1,19 @@
+$ curl -s -X POST localhost:8000/offers/compare -d @offers.json | jq
+HTTP 200 | leader=northstar-remote | currency=USD | col_adjusted=True
+$ # Ranked 4-year total comp (vesting-weighted, COL-adjusted, risk flags):
+  #1 Northstar AI     | Y1=$376,000 | 4yr=$357,250 | COL=$357,250 | score=97.2
+     mode=remote pto=25d | flags=none
+  #2 Meridian Cloud   | Y1=$305,000 | 4yr=$305,000 | COL=$282,407 | score=31.7
+     mode=hybrid pto=20d | flags=none
+  #3 HyperScale Corp  | Y1=$311,000 | 4yr=$381,000 | COL=$238,125 | score=25.0
+     mode=onsite pto=15d | flags=back_loaded_vesting: only 5% of equity vests in Year 1, urgent_deadline: offer expires in 3 day(s), high_signing_bonus: confirm repayment/clawback window
+$ curl -s -X POST 'localhost:8000/offers/compare?format=markdown' -d @offers.json
+# Side-by-Side Offer Comparison
+
+- Leader: `northstar-remote` (USD)
+- COL adjustment active: `True`
+
+| Rank | Company | Role | Mode | Y1 TC | 4-Yr Avg TC | COL-Adj 4-Yr | Y1 Cash | Equity % | Score | Risks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| #1 | Northstar AI | Staff ML Platform Engineer | remote | USD 376,000 | USD 357,250 | USD 357,250 | USD 245,000 | 22.4% | 97.2 | None |
+| #2 | Meridian Cloud | Senior Staff Engineer | hybrid | USD 305,000 | USD 305,000 | USD 282,407 | USD 205,000 | 19.7% | 31.7 | None |

@@ -133,6 +133,7 @@ from autoapply_agent.api.routes_health import router as health_router
 from autoapply_agent.api.routes_interviews import router as interviews_router
 from autoapply_agent.api.routes_jobs import router as jobs_router
 from autoapply_agent.api.routes_match import router as match_router
+from autoapply_agent.api.routes_offers import router as offers_router
 from autoapply_agent.api.routes_runs import router as runs_router
 from autoapply_agent.api.routes_schedules import router as schedules_router
 from autoapply_agent.api.routes_source_configs import router as source_configs_router
@@ -161,6 +162,7 @@ def _create_api_router() -> APIRouter:
     router.include_router(runs_router)
     router.include_router(jobs_router)
     router.include_router(match_router)
+    router.include_router(offers_router)
     router.include_router(applications_router)
     router.include_router(interviews_router)
     router.include_router(contacts_router)
