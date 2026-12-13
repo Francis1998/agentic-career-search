@@ -325,3 +325,35 @@ def test_gemini_4_requests_think_low_without_a_small_output_cap(
     assert config["thinkingConfig"] == {"thinkingLevel": "LOW"}
     assert "maxOutputTokens" not in config
     assert {"temperature", "topP", "topK"}.isdisjoint(config)
+
+
+def test_gemini_thought_summary_parts_do_not_leak_into_enrichment_summary(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Gemini thinking parts (``thought: true``) must never be returned as job summaries."""
+
+    _capture_requests(
+        monkeypatch,
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"thought": True, "text": "Internal scratchpad: checking Python fit."},
+                            {"text": "Strong backend fit for Python systems."},
+                        ]
+                    }
+                }
+            ]
+        },
+    )
+
+    result = _enrich(
+        Settings(LLM_PROVIDER="gemini", GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-4-neon")
+    )
+
+    assert result is not None
+    assert result.summary == "Strong backend fit for Python systems."
+    assert LLMEnrichmentService._extract_text_from_parts(
+        [{"thought": True, "text": "Only internal reasoning before truncation."}]
+    ) is None
