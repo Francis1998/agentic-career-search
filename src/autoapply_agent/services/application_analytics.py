@@ -70,7 +70,7 @@ from autoapply_agent.services.agent_decision import (
     MEDIUM_PRIORITY_MIN_SCORE,
     priority_tier_for_score,
 )
-from autoapply_agent.services.application_stages import ApplicationStage
+from autoapply_agent.services.application_stages import OPEN_STAGES, ApplicationStage
 from autoapply_agent.services.application_tracker import (
     ApplicationEventType,
     ApplicationFilters,
@@ -88,13 +88,6 @@ FORWARD_STAGES: tuple[ApplicationStage, ...] = (
     ApplicationStage.ACCEPTED,
 )
 """The funnel: the forward path of the state machine, in order."""
-OPEN_STAGES: tuple[ApplicationStage, ...] = (
-    ApplicationStage.SAVED,
-    ApplicationStage.APPLIED,
-    ApplicationStage.INTERVIEW,
-    ApplicationStage.OFFER,
-)
-"""Stages an application can still move on from."""
 RESPONSE_STAGES: frozenset[ApplicationStage] = frozenset(
     {
         ApplicationStage.INTERVIEW,

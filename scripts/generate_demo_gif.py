@@ -284,6 +284,19 @@ def _transcript_decks() -> Sequence[TranscriptDeck]:
             ),
         ),
         TranscriptDeck(
+            output_filename="application-agenda.gif",
+            transcript=Path("docs/guides/APPLICATION_AGENDA_DEMO_TRANSCRIPT.txt"),
+            title="Application agenda  |  Review today's work and clear the backlog",
+            highlights=(
+                ("review", (255, 166, 87)),
+                ("overdue", (255, 166, 87)),
+                ("upcoming", (121, 192, 255)),
+                ('{"total":1', (126, 231, 135)),
+            ),
+            pause_before=('{"total":3', "review", '{"total":1'),
+            rows=26,
+        ),
+        TranscriptDeck(
             output_filename="application-analytics.gif",
             transcript=Path("docs/guides/APPLICATION_ANALYTICS_DEMO_TRANSCRIPT.txt"),
             title="agentic-career-search: /applications/analytics - funnel, rates and stale",

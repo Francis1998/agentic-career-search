@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from autoapply_agent.api.deps import get_session, get_settings
+from autoapply_agent.api.deps import Clock, get_clock, get_session, get_settings
 from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import (
@@ -36,6 +36,7 @@ from autoapply_agent.db.models import (
 )
 from autoapply_agent.schemas.application_analytics import ApplicationAnalyticsRead
 from autoapply_agent.schemas.applications import (
+    ApplicationAgendaRead,
     ApplicationArchiveRequest,
     ApplicationBoardRead,
     ApplicationCreate,
@@ -44,6 +45,7 @@ from autoapply_agent.schemas.applications import (
     ApplicationUpdate,
     BoardColumnRead,
 )
+from autoapply_agent.services.application_agenda import application_agenda
 from autoapply_agent.services.application_analytics import (
     AS_OF_RANGE_ERROR,
     DEFAULT_BREAKDOWN_TOP,
@@ -87,6 +89,7 @@ from autoapply_agent.services.application_tracker import (
     update_application,
 )
 from autoapply_agent.services.cron import CronError, load_zone
+from autoapply_agent.services.interviews import MAX_WINDOW_DAYS
 from autoapply_agent.services.job_search import as_utc
 
 router = APIRouter(prefix="/applications", tags=["applications"])
@@ -366,6 +369,29 @@ async def list_tracked_applications(
     page = await list_applications(session, filters, now=now, limit=limit, offset=offset)
     response.headers["X-Total-Count"] = str(page.total)
     return [ApplicationRead.from_records(app, job, now=now) for app, job in page.items]
+
+
+@router.get("/agenda", response_model=ApplicationAgendaRead)
+async def get_application_agenda(
+    timezone: str = Query(default="UTC", max_length=64, description="IANA calendar time zone."),
+    days: int = Query(default=1, ge=1, le=MAX_WINDOW_DAYS, description="Days including today."),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=SQLITE_MAX_INTEGER),
+    session: AsyncSession = Depends(get_session),
+    clock: Clock = Depends(get_clock),
+) -> ApplicationAgendaRead:
+    """Combine dated follow-ups and active interview rounds for open, unarchived jobs.
+
+    The calendar window comes first, then older outstanding tasks. A round still on the
+    calendar after its end is flagged for review; the agenda never changes its status.
+    """
+
+    try:
+        return await application_agenda(
+            session, now=clock(), timezone=timezone, days=days, limit=limit, offset=offset
+        )
+    except CronError as exc:
+        raise _query_error("timezone", "timezone_invalid", str(exc), timezone) from None
 
 
 @router.get("/board", response_model=ApplicationBoardRead)

@@ -19,6 +19,8 @@ Unlike a prefilled dashboard, this demo queues a new discovery run; no live boar
 
 ![Resume-to-Job Match](../assets/demo/resume-job-match.gif)
 
+![Daily application agenda: review open tasks and clear the backlog](../assets/demo/application-agenda.gif)
+
 ![LLM Provider Flow](../assets/demo/llm-provider-flow.gif)
 
 ![Ops Reliability Loop](../assets/demo/ops-reliability-loop.gif)
@@ -112,6 +114,7 @@ This project solves those issues with explicit agent engineering primitives:
 | Vendor lock-in around one model provider | High migration cost and brittle integrations | Configurable LLM enrichment supports GPT-6.2 Sol / Astra, Claude Opus 5.5 / Fable 5.2, Gemini 4 Neon / Carbon, and Kimi K3.1 Pro-style APIs |
 | Model/API outages break the entire flow | System appears unreliable | Graceful fallback preserves deterministic baseline output when LLM enrichment is unavailable |
 | Scraped jobs pile up without a pipeline CRM | Candidates lose track of where each role stands | `ApplicationStageTracker` enforces an auditable saved→offer stage machine |
+| Interview rounds and follow-ups live on different lists | An earlier round can still need a status update while another is coming up | The [daily application agenda](guides/APPLICATION_AGENDA_GUIDE.md) shows the local schedule and outstanding tasks without changing the tracker |
 | Postings omit pay and scrapers leave empty salary fields | Candidates cannot triage roles by compensation | `SalaryBandEstimator` produces an auditable USD band from title/location heuristics |
 | Candidates discover roles but arrive unprepared for interviews | Weak signal conversion after outreach | `InterviewPrepBriefService` builds likely questions, STAR prompts, and focus gaps for human review |
 | Same role appears on Indeed and other large aggregators with different URLs | Duplicate noise in triage and CRM | `CrossSourceJobDeduper` clusters fuzzy title+company near-duplicates after URL pass |

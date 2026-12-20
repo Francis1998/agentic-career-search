@@ -134,6 +134,10 @@ curl -sS localhost:8000/applications/board | jq -c '.columns[] | [.stage, .count
 [APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md) covers the state
 machine, every endpoint, the MCP tools, the CSV and calendar exports and troubleshooting.
 
+Start the day with `GET /applications/agenda?timezone=America/Los_Angeles`. The
+[daily agenda guide and demo](docs/guides/APPLICATION_AGENDA_GUIDE.md) show how to
+review follow-ups and interview rounds together, then clear outstanding tasks manually.
+
 Then learn from that history: which stages your applications reach, how fast employers
 answer, which sources, score bands, remote roles and posted pay ranges led to interviews,
 weekly cohorts and what has gone stale. Every rate comes with its n and a Wilson 95 %
@@ -276,9 +280,16 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 The worker can request a short summary from **one** configured provider after it scores
 a job. A successful reply adds `raw.llm_enrichment`, a plan note and an
 `agent.llm_enrichment` event; it doesn't change the score or execute a tool. Without a
-key or usable reply, the deterministic trace stands. These are the repository's request
-shapes and configured defaults, not live provider checks by the demo. Model line-ups
-were verified 2026-12-06 on the linked provider pages:
+key or usable reply, the deterministic trace stands.
+
+Model names verified against official documentation on **2026-12-19 PT**:
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
+[Claude Opus 5.5 and Fable 5.2](https://platform.claude.com/docs/en/models/overview),
+[Gemini 4 Carbon](https://aistudio.google.com/docs/models) and
+[Neon](https://aistudio.google.com/docs/models/gemini-4-neon), and
+[Kimi K3.1 Pro](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing).
+These are configurable choices, not live compatibility checks. The table shows the
+implemented adapters and their defaults. The application agenda uses none of them.
 
 | Provider | `LLM_PROVIDER` | Default model | Request shape |
 |---|---|---|---|
@@ -349,6 +360,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 - `POST /jobs/match` rank jobs against resume text (JSON body: `resume_text` + the `GET /jobs` filters, `sort=match|blend`, `limit`, `min_match`); matched/missing skills; `?format=csv`
 - `POST /applications` track a captured job (`404` unknown job, `409` already tracked); `GET /applications` list (`stage`, `company`, `q`, `follow_up=overdue|due|scheduled|none`, `due_within_days`, `include_archived`, `job_id`, `sort`, `limit`/`offset`)
 - `GET /applications/board` pipeline grouped by stage with counts; `GET /applications/{id}`; `PATCH /applications/{id}` move stage (`409` on illegal moves), notes, follow-up
+- `GET /applications/agenda` dated follow-ups and active interview rounds, local calendar days first and older tasks next (`timezone`, `days`, `limit`, `offset`)
 - `GET /applications/{id}/events` append-only timeline; `POST /applications/{id}/archive` / `unarchive`
 - `GET /applications/export?format=csv|jsonl` spreadsheet-safe export; `GET /applications/calendar.ics` follow-up calendar feed (list, board, export and calendar also take `source`, `source_config_id`, `applied_after` / `applied_before`)
 - `GET /applications/analytics` funnel, conversion, response times, breakdowns, weekly cohorts and stale applications with n and Wilson intervals (`as_of`, `timezone`, `stale_after_days`, `weeks`, `top`, `format=json|csv|markdown`)

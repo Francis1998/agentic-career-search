@@ -1,0 +1,20 @@
+$ api=http://127.0.0.1:8437
+$ A=$api/applications
+$ jq -nc '{job_id:1,next_action:"Review draft",next_action_at:(now-86400|todate)}' | curl -fsS "$A" --json @- | jq -c '{id,stage,next_action}'
+{"id":1,"stage":"saved","next_action":"Review draft"}
+$ jq -nc '{kind:"phone",starts_at:(now-172800|todate)}' | curl -fsS "$A/1/interviews" --json @- | jq -c '{id,round,kind}'
+{"id":1,"round":1,"kind":"phone"}
+$ jq -nc '{kind:"technical",starts_at:(now+3600|todate)}' | curl -fsS "$A/1/interviews" --json @- | jq -c '{id,round,kind}'
+{"id":2,"round":2,"kind":"technical"}
+$ curl -fsS "$A/agenda?days=2" | jq -cr '{total,backlog_count},(.items[]|[.status,.company,(.next_action//.interview_kind),.at]|join("  "))'
+{"total":3,"backlog_count":2}
+upcoming  Acme Robotics  technical  2026-12-20T03:56:40Z
+overdue  Acme Robotics  Review draft  2026-12-19T02:56:40Z
+review  Acme Robotics  phone  2026-12-18T02:56:40Z
+$ curl -fsS -X PATCH "$api/interviews/1" --json '{"status":"completed"}' | jq -c '{id,status}'
+{"id":1,"status":"completed"}
+$ curl -fsS -X PATCH "$A/1" --json '{"next_action_at":null}' | jq -c '{id,stage,next_action}'
+{"id":1,"stage":"saved","next_action":null}
+$ curl -fsS "$A/agenda?days=2" | jq -cr '{total,backlog_count},(.items[]|[.status,.company,(.next_action//.interview_kind),.at]|join("  "))'
+{"total":1,"backlog_count":0}
+upcoming  Acme Robotics  technical  2026-12-20T03:56:40Z
