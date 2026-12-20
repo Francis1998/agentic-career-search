@@ -15,6 +15,18 @@
 - **Multi-Format Export**: Request `format=json` (default), `format=markdown` (comparison table), or `format=csv` (OWASP CSV-injection hardened).
 - **Strict HITL Boundary**: Pure local arithmetic; never auto-accepts offers, contacts employers, or writes to external services.
 
+## How vesting affects a comparison
+
+For a USD 300,000 grant, `[33.333, 33.333, 33.333, 0]` vests USD 100,000 in each
+of the first three years and nothing in year four. Applying the percentages
+independently would leave USD 3 unaccounted for because they total 99.999%.
+The workbench instead divides the grant in proportion to the four weights.
+
+Each year's equity is the change in cumulative vested value, rounded to cents
+at each year-end. Half-cent ties round to the nearest even cent. Annual totals
+sum the displayed components, so changing only the vesting dates can change
+year-one compensation and cliff warnings, but not the four-year average or score.
+
 ## Quickstart
 
 ```bash
