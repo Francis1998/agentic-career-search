@@ -23,7 +23,8 @@ independently would leave USD 3 unaccounted for because they total 99.999%.
 The workbench instead divides the grant in proportion to the four weights.
 
 Each year's equity is the change in cumulative vested value, rounded to cents
-at each year-end. Half-cent ties round to the nearest even cent. Annual totals
+at each year-end. Percentage bonuses use the original salary before rounding.
+Half-cent ties round to the nearest even cent. Annual totals
 sum the displayed components, so changing only the vesting dates can change
 year-one compensation and cliff warnings, but not the four-year average or score.
 

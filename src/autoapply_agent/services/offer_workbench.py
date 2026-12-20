@@ -49,8 +49,9 @@ def _cents(amount: float) -> int:
 def _yearly_breakdown(offer: OfferInput) -> list[YearlyCompensation]:
     base = _cents(offer.base_salary)
     benefits = _cents(offer.benefits_annual)
+    # Salary times percentage points gives bonus cents before either amount is rounded.
     bonus = (
-        round(base * Decimal(str(offer.annual_bonus_percent)) / 100)
+        round(Decimal(str(offer.base_salary)) * Decimal(str(offer.annual_bonus_percent)))
         if offer.annual_bonus_percent > 0.0
         else _cents(offer.annual_bonus_amount)
     )

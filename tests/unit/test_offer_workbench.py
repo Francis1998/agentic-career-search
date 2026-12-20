@@ -154,6 +154,21 @@ def test_half_cent_bonus_is_rounded_once_before_adding_vested_equity() -> None:
             assert year.total == round(year.base + year.bonus + year.equity, 2)
 
 
+def test_percentage_bonus_matches_fixed_amount_before_salary_rounding() -> None:
+    terms = {"company": "Example", "role": "Engineer", "base_salary": 100000.054}
+    request = OfferCompareRequest.model_validate(
+        {
+            "offers": [
+                {**terms, "offer_id": "percent", "annual_bonus_percent": 10},
+                {**terms, "offer_id": "fixed", "annual_bonus_amount": 10000.0054},
+            ]
+        }
+    )
+    for item in evaluate_and_compare_offers(request).ranked_offers:
+        assert item.yearly[0].bonus == 10000.01
+        assert item.annualized_4yr_tc == 110000.06
+
+
 def test_offer_comparison_rejects_nonfinite_vesting_weight() -> None:
     terms = {"company": "Example", "role": "Engineer", "base_salary": 100000}
     response = TestClient(create_app()).post(
