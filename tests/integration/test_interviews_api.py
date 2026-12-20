@@ -101,6 +101,112 @@ def ids(response_json: list[dict[str, Any]]) -> list[int]:
     return [item["id"] for item in response_json]
 
 
+def test_agenda_combines_rounds_and_follow_ups_across_fall_back(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    # The second 01:30 in Los Angeles. A fixed 24-hour day would miss the late round.
+    pin_now(datetime(2026, 11, 1, 9, 30, tzinfo=UTC))
+    app = track(
+        client,
+        ACME,
+        stage="applied",
+        next_action="Check draft",
+        next_action_at="2026-11-01T01:20:00-07:00",
+        notes="Private scratchpad",
+    )
+    track(client, HOOLI, next_action_at="2026-11-01T01:30:00-08:00")
+    ended = schedule(client, app, starts_at="2026-11-01T01:30:00-07:00")
+    live = schedule(
+        client,
+        app,
+        starts_at="2026-11-01T01:25:00-08:00",
+        notes="Private notes",
+        meeting_url="https://meet.example/room",
+    )
+    late = schedule(client, app, starts_at="2026-11-01T23:59:59", status="rescheduled")
+    tomorrow = schedule(client, app, starts_at="2026-11-02T00:00")
+    before = timeline(client, app)
+
+    response = client.get("/applications/agenda", params={"timezone": LA})
+
+    assert response.status_code == 200, response.text
+    agenda = response.json()
+    assert agenda["window_start"] == "2026-11-01T07:00:00Z"
+    assert agenda["window_end"] == "2026-11-02T08:00:00Z"
+    assert agenda["total"] == 5
+    items = agenda["items"]
+    assert [(item["kind"], item["status"]) for item in items] == [
+        ("follow_up", "overdue"),
+        ("interview", "review"),
+        ("interview", "in_progress"),
+        ("follow_up", "due"),
+        ("interview", "upcoming"),
+    ]
+    assert items[0]["next_action"] == "Check draft"
+    assert items[0]["company"] == "Acme Robotics"
+    assert items[1]["ends_at"] == agenda["as_of"] == "2026-11-01T09:30:00Z"
+    assert [item["interview_id"] for item in items if item["kind"] == "interview"] == [
+        ended["id"],
+        live["id"],
+        late["id"],
+    ]
+    assert "Private" not in response.text and "meet.example" not in response.text
+    extended = client.get("/applications/agenda", params={"timezone": LA, "days": 2}).json()
+    assert extended["items"][-1]["interview_id"] == tomorrow["id"]
+    assert timeline(client, app) == before
+    assert client.get(f"/applications/{app}").json()["stage"] == "applied"
+
+
+def test_agenda_pages_ties_before_backlog_and_reflects_manual_changes(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    pin_now(datetime(2026, 11, 1, 12, tzinfo=UTC))
+    at = "2026-11-01T12:00:00Z"
+    app = track(client, ACME, next_action_at=at)
+    first = schedule(client, app, starts_at=at)
+    second = schedule(client, app, starts_at=at)
+    earlier = track(client, HOOLI, next_action_at="2026-10-28T10:00:00Z")
+    old = schedule(client, earlier, starts_at="2026-10-31T09:00:00Z")
+
+    page = client.get("/applications/agenda?limit=2").json()
+    assert (page["total"], page["backlog_count"]) == (5, 2)
+    assert page["items"][0]["kind"] == "follow_up"
+    assert page["items"][1]["interview_id"] == first["id"]
+    assert page["items"][1]["status"] == "in_progress"
+    rest = client.get("/applications/agenda?offset=2").json()["items"]
+    assert [item.get("interview_id") for item in rest] == [second["id"], old["id"], None]
+    assert rest[-1]["application_id"] == earlier
+
+    assert client.patch(f"/applications/{app}", json={"next_action_at": None}).is_success
+    assert client.patch(f"/interviews/{first['id']}", json={"status": "completed"}).is_success
+    assert client.post(f"/applications/{earlier}/archive").is_success
+    remaining = client.get("/applications/agenda").json()
+    assert (remaining["total"], remaining["backlog_count"]) == (1, 0)
+    assert remaining["items"][0]["interview_id"] == second["id"]
+
+
+def test_agenda_excludes_closed_work_and_rejects_invalid_windows(
+    client: TestClient, pin_now: Callable[[datetime], None]
+) -> None:
+    pin_now(BEFORE_FALL_BACK)
+    at = "2026-10-29T19:00:00Z"
+    for job, stage in [(ACME, "accepted"), (HOOLI, "rejected")]:
+        closed = track(client, job, stage=stage, next_action_at=at)
+        schedule(client, closed, starts_at=at)
+    app = track(client, INITECH, next_action="Undated")
+    for status in ("cancelled", "no_show", "completed"):
+        schedule(client, app, starts_at=at, status=status)
+
+    response = client.get("/applications/agenda")
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 0
+    assert response.json()["items"] == []
+    for key, value in [("timezone", "Invalid/Zone"), ("days", 0), ("limit", 501), ("offset", -1)]:
+        error = client.get("/applications/agenda", params={key: value})
+        assert error.status_code == 422
+        assert error.json()["detail"][0]["loc"] == ["query", key]
+
+
 # ---------------------------------------------------------------------------
 # Create, read, update, delete
 # ---------------------------------------------------------------------------

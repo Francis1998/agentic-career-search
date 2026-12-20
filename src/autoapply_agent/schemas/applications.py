@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoapply_agent.core.time import utc_now
-from autoapply_agent.db.models import SQLITE_MAX_INTEGER, Application, ApplicationEvent, Job
+from autoapply_agent.db.models import (
+    SQLITE_MAX_INTEGER,
+    Application,
+    ApplicationEvent,
+    InterviewKind,
+    Job,
+)
 from autoapply_agent.services.application_stages import ApplicationStage, allowed_next_stages
 from autoapply_agent.services.application_tracker import (
     MAX_EVENT_NOTE_CHARS,
@@ -341,3 +347,43 @@ class ApplicationBoardRead(BaseModel):
         description="Matching applications per follow_up_status (overdue, due, scheduled, none)."
     )
     columns: list[BoardColumnRead]
+
+
+class AgendaItemRead(BaseModel):
+    """One dated task on an open application."""
+
+    application_id: int
+    stage: ApplicationStage
+    title: str
+    company: str | None
+    at: datetime = Field(description="Follow-up time or interview start, in UTC.")
+
+
+class AgendaFollowUpRead(AgendaItemRead):
+    kind: Literal["follow_up"] = "follow_up"
+    status: FollowUpStatus
+    next_action: str | None
+
+
+AgendaInterviewStatus = Literal["upcoming", "in_progress", "review"]
+
+
+class AgendaInterviewRead(AgendaItemRead):
+    kind: Literal["interview"] = "interview"
+    status: AgendaInterviewStatus
+    interview_id: int
+    interview_kind: InterviewKind
+    round: int
+    ends_at: datetime
+
+
+class ApplicationAgendaRead(BaseModel):
+    """Calendar-day agenda followed by outstanding work from earlier days."""
+
+    as_of: datetime
+    timezone: str
+    window_start: datetime
+    window_end: datetime
+    total: int = Field(description="Tasks before paging, including the backlog.")
+    backlog_count: int = Field(description="Tasks dated before window_start, before paging.")
+    items: list[Annotated[AgendaFollowUpRead | AgendaInterviewRead, Field(discriminator="kind")]]

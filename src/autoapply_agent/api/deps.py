@@ -72,7 +72,7 @@ Clock = Callable[[], datetime]
 
 
 def get_clock() -> Clock:
-    """Return the time source of the interview and contact routes.
+    """Return the time source of the agenda, interview and contact routes.
 
     Tests override this dependency to pin "now" (for example across a daylight-saving
     change).

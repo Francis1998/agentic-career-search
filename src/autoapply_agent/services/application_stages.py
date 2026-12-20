@@ -62,6 +62,9 @@ PIPELINE_ORDER: tuple[ApplicationStage, ...] = (
 )
 """Board column order: the forward path, then the two terminal stages."""
 
+OPEN_STAGES = tuple(stage for stage in PIPELINE_ORDER if _ALLOWED[stage])
+"""Stages an application can still move on from, in pipeline order."""
+
 
 class ApplicationStageError(ValueError):
     """Raised when a stage transition is not allowed."""
