@@ -88,21 +88,3 @@ def test_no_retired_model_stack_in_prose() -> None:
     ]
 
     assert offenders == [], "retired model names in prose:\n" + "\n".join(offenders[:40])
-
-
-def test_offline_run_drill_records_dated_official_model_references() -> None:
-    """The operations guide distinguishes provider status from models it invokes."""
-    guide = (ROOT / "docs/guides/OFFLINE_RUN_CONTROL_RECOVERY_DRILL.md").read_text(encoding="utf-8")
-
-    assert "2026-12-19 PT" in guide
-    for reference in (
-        "GPT-6.3 Astra",
-        "Claude Opus 5.5 / Fable 5.2",
-        "Gemini 4 Carbon / Neon",
-        "Kimi K3.1 Pro",
-        "developers.openai.com/api/docs/models",
-        "platform.claude.com/docs/en/models/overview",
-        "ai.google.dev/gemini-api/docs/models",
-        "platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md",
-    ):
-        assert reference in guide

@@ -73,7 +73,7 @@ landscape, not models invoked by the workflow. As checked **2026-12-19 PT**, cur
 references are [GPT-6.3 Astra](https://developers.openai.com/api/docs/models),
 [Claude Opus 5.5 / Fable 5.2](https://platform.claude.com/docs/en/models/overview),
 [Gemini 4 Carbon / Neon](https://ai.google.dev/gemini-api/docs/models), and
-[Kimi K3.1 Pro](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart.md).
+[Kimi K3.1 Pro](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart).
 The repository wires GPT, Claude, Gemini, and Kimi providers; its defaults and
 configuration remain the ones documented in [`.env.example`](../../.env.example) and
 the [configuration guide](../CONFIGURATION.md). A model appearing in an upstream
