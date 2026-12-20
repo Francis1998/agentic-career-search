@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 WorkMode = Literal["remote", "hybrid", "onsite"]
 OfferExportFormat = Literal["json", "markdown", "csv"]
@@ -36,7 +36,7 @@ class OfferInput(BaseModel):
     annual_bonus_amount: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     signing_bonus: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     equity_total_grant: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
-    vesting_schedule: list[float] = Field(
+    vesting_schedule: list[FiniteFloat] = Field(
         default_factory=lambda: [25.0, 25.0, 25.0, 25.0],
         min_length=4,
         max_length=4,

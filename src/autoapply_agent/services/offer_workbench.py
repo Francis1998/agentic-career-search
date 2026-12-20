@@ -10,6 +10,8 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass
+from decimal import Decimal
+from itertools import accumulate
 
 from autoapply_agent.schemas.offers import (
     EvaluatedOffer,
@@ -40,26 +42,39 @@ class _StagedOffer:
     flags: list[str]
 
 
+def _cents(amount: float) -> int:
+    return round(Decimal(str(amount)) * 100)
+
+
 def _yearly_breakdown(offer: OfferInput) -> list[YearlyCompensation]:
-    annual_bonus = (
-        offer.base_salary * (offer.annual_bonus_percent / 100.0)
+    base = _cents(offer.base_salary)
+    benefits = _cents(offer.benefits_annual)
+    # Salary times percentage points gives bonus cents before either amount is rounded.
+    bonus = (
+        round(Decimal(str(offer.base_salary)) * Decimal(str(offer.annual_bonus_percent)))
         if offer.annual_bonus_percent > 0.0
-        else offer.annual_bonus_amount
+        else _cents(offer.annual_bonus_amount)
     )
+    grant = _cents(offer.equity_total_grant)
+    cumulative_weights = list(accumulate(Decimal(str(pct)) for pct in offer.vesting_schedule))
+    vested = 0
     rows: list[YearlyCompensation] = []
-    for idx, vest_pct in enumerate(offer.vesting_schedule, start=1):
-        signing = offer.signing_bonus if idx == 1 else 0.0
-        equity = offer.equity_total_grant * (vest_pct / 100.0)
-        total = offer.base_salary + annual_bonus + signing + equity + offer.benefits_annual
+    for idx, weight in enumerate(cumulative_weights, start=1):
+        signing = _cents(offer.signing_bonus) if idx == 1 else 0
+        # Round cumulative targets so accepted schedules near 100% vest exactly the grant.
+        target = round(grant * weight / cumulative_weights[-1])
+        equity = target - vested
+        vested = target
+        total = base + bonus + signing + equity + benefits
         rows.append(
             YearlyCompensation(
                 year=idx,
-                base=round(offer.base_salary, 2),
-                bonus=round(annual_bonus, 2),
-                signing_bonus=round(signing, 2),
-                equity=round(equity, 2),
-                benefits=round(offer.benefits_annual, 2),
-                total=round(total, 2),
+                base=base / 100,
+                bonus=bonus / 100,
+                signing_bonus=signing / 100,
+                equity=equity / 100,
+                benefits=benefits / 100,
+                total=total / 100,
             )
         )
     return rows
@@ -101,13 +116,13 @@ def evaluate_and_compare_offers(request: OfferCompareRequest) -> OfferCompareRes
     staged: list[_StagedOffer] = []
     for offer in request.offers:
         yearly = _yearly_breakdown(offer)
-        total_4yr = sum(y.total for y in yearly)
-        avg_4yr = round(total_4yr / 4.0, 2)
+        total_cents = sum(_cents(y.total) for y in yearly)
+        avg_4yr = round(Decimal(total_cents) / 4) / 100
         col_4yr = round(avg_4yr * (100.0 / offer.cost_of_living_index), 2)
         year1_tc = yearly[0].total
-        cash_y1 = round(offer.base_salary + offer.signing_bonus, 2)
+        cash_y1 = round(yearly[0].base + yearly[0].signing_bonus, 2)
         eq_share = (
-            round((offer.equity_total_grant / total_4yr) * 100.0, 2) if total_4yr > 0 else 0.0
+            round(_cents(offer.equity_total_grant) / total_cents * 100, 2) if total_cents else 0.0
         )
         staged.append(
             _StagedOffer(

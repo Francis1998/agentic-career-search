@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autoapply_agent.main import create_app
-from autoapply_agent.schemas.offers import OfferCompareRequest
+from autoapply_agent.schemas.offers import OfferCompareRequest, OfferInput
 from autoapply_agent.services.offer_workbench import (
     evaluate_and_compare_offers,
     render_offers_csv,
@@ -93,6 +93,95 @@ def test_offer_comparison_computes_4yr_vesting_col_deltas_and_risk_flags() -> No
     assert any(flag.startswith("back_loaded_vesting") for flag in backloaded.risk_flags)
     assert any(flag.startswith("urgent_deadline") for flag in backloaded.risk_flags)
     assert any(flag.startswith("high_signing_bonus") for flag in backloaded.risk_flags)
+
+
+@pytest.mark.parametrize(
+    ("grant", "schedule", "expected_equity", "expected_average"),
+    [
+        (300000, [33.333, 33.333, 33.333, 0], [100000, 100000, 100000, 0], 175000),
+        (300000, [0, 33.335, 33.335, 33.335], [0, 100000, 100000, 100000], 175000),
+        (100000.01, [0, 50, 50, 0], [0, 50000, 50000.01, 0], 125000),
+        (300000.06, [0, 10, 90, 0], [0, 30000.01, 270000.05, 0], 175000.02),
+    ],
+)
+def test_vesting_timing_preserves_grant_and_four_year_score(
+    grant: float, schedule: list[float], expected_equity: list[float], expected_average: float
+) -> None:
+    terms = {
+        "company": "Example",
+        "role": "Engineer",
+        "base_salary": 100000,
+        "equity_total_grant": grant,
+    }
+    request = OfferCompareRequest.model_validate(
+        {
+            "baseline_offer_id": "upfront",
+            "offers": [
+                {**terms, "offer_id": "upfront", "vesting_schedule": [100, 0, 0, 0]},
+                {**terms, "offer_id": "staged", "vesting_schedule": schedule},
+            ],
+        }
+    )
+
+    result = evaluate_and_compare_offers(request)
+    by_id = {item.offer_id: item for item in result.ranked_offers}
+    staged, upfront = by_id["staged"], by_id["upfront"]
+    assert [year.equity for year in staged.yearly] == expected_equity
+    assert [year.total for year in staged.yearly] == [
+        round(100000 + amount, 2) for amount in expected_equity
+    ]
+    assert staged.annualized_4yr_tc == upfront.annualized_4yr_tc == expected_average
+    assert staged.delta_vs_baseline_4yr == 0
+    assert staged.composite_score == upfront.composite_score
+
+
+def test_half_cent_bonus_is_rounded_once_before_adding_vested_equity() -> None:
+    even = OfferInput(
+        offer_id="even",
+        company="Example",
+        role="Engineer",
+        base_salary=100000.05,
+        annual_bonus_percent=10,
+        equity_total_grant=300000,
+    )
+    upfront = even.model_copy(update={"offer_id": "upfront", "vesting_schedule": [100, 0, 0, 0]})
+
+    result = evaluate_and_compare_offers(OfferCompareRequest(offers=[even, upfront]))
+    for item in result.ranked_offers:
+        assert item.annualized_4yr_tc == 185000.05
+        for year in item.yearly:
+            assert year.bonus == 10000
+            assert year.total == round(year.base + year.bonus + year.equity, 2)
+
+
+def test_percentage_bonus_matches_fixed_amount_before_salary_rounding() -> None:
+    terms = {"company": "Example", "role": "Engineer", "base_salary": 100000.054}
+    request = OfferCompareRequest.model_validate(
+        {
+            "offers": [
+                {**terms, "offer_id": "percent", "annual_bonus_percent": 10},
+                {**terms, "offer_id": "fixed", "annual_bonus_amount": 10000.0054},
+            ]
+        }
+    )
+    for item in evaluate_and_compare_offers(request).ranked_offers:
+        assert item.yearly[0].bonus == 10000.01
+        assert item.annualized_4yr_tc == 110000.06
+
+
+def test_offer_comparison_rejects_nonfinite_vesting_weight() -> None:
+    terms = {"company": "Example", "role": "Engineer", "base_salary": 100000}
+    response = TestClient(create_app()).post(
+        "/offers/compare",
+        json={
+            "offers": [
+                {**terms, "offer_id": "valid"},
+                {**terms, "offer_id": "invalid", "vesting_schedule": ["NaN", 25, 25, 25]},
+            ]
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "offers", 1, "vesting_schedule", 0]
 
 
 def test_offer_validation_rejects_bad_vesting_and_mixed_currencies() -> None:
