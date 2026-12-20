@@ -10,6 +10,8 @@ New advisor, use-case and demo entries belong in this file, not in the README (s
 **Start with a shortlist you can reproduce:** [discover three synthetic postings, rank
 them by query and by skill coverage, then inspect the eight stored events](guides/PORTFOLIO_WALKTHROUGH.md#replay-the-offline-shortlist).
 Unlike a prefilled dashboard, this demo queues a new discovery run; no live boards or keys.
+For a separate operations exercise, [rehearse queued/running cancellation and completion
+recovery with synthetic fixtures](guides/OFFLINE_RUN_CONTROL_RECOVERY_DRILL.md).
 
 ![Core Agent Loop](../assets/demo/agentic-career-search-demo.gif)
 
@@ -109,7 +111,7 @@ This project solves those issues with explicit agent engineering primitives:
 |---|---|---|
 | Teams can scrape jobs but cannot justify recommendations | Low trust from users and reviewers | `AgentDecisionEngine` stores score, matched terms, priority tier, and rationale |
 | Background runs are hard to debug | Silent failures block iteration speed | Durable run events (`run.*`, `source.*`, `agent.*`) support replay-style troubleshooting |
-| Vendor lock-in around one model provider | High migration cost and brittle integrations | Configurable LLM enrichment supports GPT-6.2 Sol / Astra, Claude Opus 5.5 / Fable 5.2, Gemini 4 Neon / Carbon, and Kimi K3.1 Pro-style APIs |
+| Vendor lock-in around one model provider | High migration cost and brittle integrations | Configurable LLM enrichment supports GPT-6.3 Astra / 6.2 Sol, Claude Opus 5.5 / Fable 5.2, Gemini 4 Carbon / Neon, and Kimi K3.1 Pro-style APIs |
 | Model/API outages break the entire flow | System appears unreliable | Graceful fallback preserves deterministic baseline output when LLM enrichment is unavailable |
 | Scraped jobs pile up without a pipeline CRM | Candidates lose track of where each role stands | `ApplicationStageTracker` enforces an auditable saved→offer stage machine |
 | Postings omit pay and scrapers leave empty salary fields | Candidates cannot triage roles by compensation | `SalaryBandEstimator` produces an auditable USD band from title/location heuristics |
