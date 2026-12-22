@@ -291,6 +291,55 @@ def test_claude_requests_omit_sampling_and_budget_for_adaptive_thinking(
     assert payload["max_tokens"] >= 1024
 
 
+@pytest.mark.parametrize(
+    "stop_reason",
+    [
+        "max_tokens",
+        "refusal",
+        "model_context_window_exceeded",
+        "pause_turn",
+        "tool_use",
+        "server_timeout",
+        "schema_enforcement_failed",
+        "stop_sequence",
+        "unknown",
+        None,
+    ],
+)
+def test_claude_rejects_unfinished_or_unexpected_stops_with_text(
+    monkeypatch: MonkeyPatch, stop_reason: str | None
+) -> None:
+    """HTTP 200 and visible text do not guarantee a complete assessment."""
+
+    _capture_requests(
+        monkeypatch,
+        {"stop_reason": stop_reason, "content": [{"type": "text", "text": "Good fit, but"}]},
+    )
+
+    assert _enrich(Settings(LLM_PROVIDER="claude", CLAUDE_API_KEY="test-key")) is None
+
+
+def test_claude_completed_turn_uses_only_visible_text(monkeypatch: MonkeyPatch) -> None:
+    """Ignore non-text blocks even if they carry a text field."""
+
+    _capture_requests(
+        monkeypatch,
+        {
+            "stop_reason": "end_turn",
+            "content": [
+                {"type": "thinking", "thinking": "Private reasoning", "text": "Hidden"},
+                {"type": "text", "text": " Strong fit. "},
+                {"type": "tool_use", "text": "Not an assessment"},
+                {"type": "text", "text": " Remote role. "},
+            ],
+        },
+    )
+
+    result = _enrich(Settings(LLM_PROVIDER="claude", CLAUDE_API_KEY="test-key"))
+
+    assert result is not None and result.summary == "Strong fit. Remote role."
+
+
 def test_gemini_3_requests_use_thinking_level_instead_of_sampling(
     monkeypatch: MonkeyPatch,
 ) -> None:
