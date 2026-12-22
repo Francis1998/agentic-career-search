@@ -101,6 +101,98 @@ def ids(response_json: list[dict[str, Any]]) -> list[int]:
     return [item["id"] for item in response_json]
 
 
+def test_availability_subtracts_the_union_across_applications_without_writes(
+    client: TestClient,
+) -> None:
+    first = track(client, ACME, notes="Private scratchpad")
+    second = track(client, HOOLI)
+    # Out of insertion order: a crossing round, a nested one and its neighbour.
+    for app, at, minutes, status in [
+        (second, "10:30", 15, "rescheduled"),
+        (first, "08:30", 120, "scheduled"),
+        (first, "09:05", 5, "scheduled"),
+        (second, "11:30", 30, "scheduled"),
+        (first, "12:20", 10, "scheduled"),
+        (first, "13:30", 60, "scheduled"),
+    ]:
+        schedule(
+            client,
+            app,
+            starts_at=f"2026-12-10T{at}:00Z",
+            duration_minutes=minutes,
+            status=status,
+            meeting_url="https://meet.example/private",
+        )
+    before = [timeline(client, app) for app in (first, second)]
+    query = {"start": "2026-12-10T09:00Z", "end": "2026-12-10T14:00Z", "duration_minutes": 45}
+    result = client.get("/interviews/availability", params=query)
+    assert result.status_code == 200, result.text
+    assert result.json() == [
+        {"starts_at": "2026-12-10T10:45:00Z", "ends_at": "2026-12-10T11:30:00Z"},
+        {"starts_at": "2026-12-10T12:30:00Z", "ends_at": "2026-12-10T13:30:00Z"},
+    ]
+    assert [timeline(client, app) for app in (first, second)] == before
+
+
+def test_availability_excludes_inactive_and_archived_rounds_and_tracks_cancellation(
+    client: TestClient,
+) -> None:
+    app = track(client, ACME)
+    archived = track(client, HOOLI)
+    start, end = "2026-12-10T09:00:00Z", "2026-12-10T10:00:00Z"
+    for status in ("cancelled", "completed", "no_show"):
+        schedule(client, app, starts_at=start, status=status)
+    schedule(client, archived, starts_at=start)
+    assert client.post(f"/applications/{archived}/archive").is_success
+    schedule(client, app, starts_at="2026-12-10T08:00Z")
+    schedule(client, app, starts_at=end)
+    block = schedule(client, app, starts_at="2026-12-03T10:00Z", duration_minutes=10080)
+    query = {"start": start, "end": end, "duration_minutes": 60}
+    assert client.get("/interviews/availability", params=query).json() == []
+    assert client.patch(f"/interviews/{block['id']}", json={"status": "cancelled"}).is_success
+    assert client.get("/interviews/availability", params=query).json() == [
+        {"starts_at": start, "ends_at": end}
+    ]
+    query["duration_minutes"] = 61
+    assert client.get("/interviews/availability", params=query).json() == []
+
+
+def test_availability_uses_elapsed_minutes_across_the_repeated_hour(client: TestClient) -> None:
+    app = track(client, ACME)
+    schedule(client, app, starts_at="2026-11-01T01:45:00-07:00", duration_minutes=30)
+    result = client.get(
+        "/interviews/availability",
+        params={
+            "start": "2026-11-01T01:15:00-07:00",
+            "end": "2026-11-01T01:45:00-08:00",
+            "duration_minutes": 30,
+        },
+    )
+    assert result.status_code == 200, result.text
+    assert result.json() == [
+        {"starts_at": "2026-11-01T08:15:00Z", "ends_at": "2026-11-01T08:45:00Z"},
+        {"starts_at": "2026-11-01T09:15:00Z", "ends_at": "2026-11-01T09:45:00Z"},
+    ]
+
+
+def test_availability_requires_bounded_offset_aware_times_and_duration(client: TestClient) -> None:
+    query = {"start": "2026-12-10T09:00Z", "end": "2026-12-10T10:00Z", "duration_minutes": 30}
+    for key, value in [
+        ("start", "2026-12-10T09:00"),
+        ("start", "1796893200"),
+        ("start", "0001-01-01T00:00+01:00"),
+        ("end", "9999-12-31T23:59-02:00"),
+        ("end", "2026-12-10T10:00+01:00"),
+        ("end", "2026-12-10T08:59Z"),
+        ("end", "2027-12-11T09:00:01Z"),
+        ("duration_minutes", 0),
+        ("duration_minutes", 10081),
+    ]:
+        error = client.get("/interviews/availability", params={**query, key: value})
+        assert error.status_code == 422, error.text
+        assert error.json()["detail"][0]["loc"] == ["query", key]
+
+
 def test_agenda_combines_rounds_and_follow_ups_across_fall_back(
     client: TestClient, pin_now: Callable[[datetime], None]
 ) -> None:

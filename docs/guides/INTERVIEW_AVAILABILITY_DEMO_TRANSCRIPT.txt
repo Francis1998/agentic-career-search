@@ -1,0 +1,15 @@
+$ uv run --offline --frozen python scripts/demo_interview_availability.py
+Fictional interviews | 2026-12-10 | UTC | in-memory SQLite
+  08:30 - 09:15  scheduled
+  10:00 - 11:00  rescheduled
+  11:30 - 12:00  cancelled
+GET /interviews/availability?start=2026-12-10T09:00Z&end=2026-12-10T12:00Z&duration_minutes=45
+HTTP 200 | windows: 2
+  {"starts_at": "2026-12-10T09:15:00Z", "ends_at": "2026-12-10T10:00:00Z"}
+  {"starts_at": "2026-12-10T11:00:00Z", "ends_at": "2026-12-10T12:00:00Z"}
+GET /interviews/availability?start=2026-12-10T09:00Z&end=2026-12-10T12:00Z&duration_minutes=60
+HTTP 200 | windows: 1
+  {"starts_at": "2026-12-10T11:00:00Z", "ends_at": "2026-12-10T12:00:00Z"}
+GET /interviews/availability?start=2026-12-10T09:00Z&end=2026-12-10T12:00Z&duration_minutes=75
+HTTP 200 | windows: 0
+Check your own calendar before proposing a time. Nothing was booked.
