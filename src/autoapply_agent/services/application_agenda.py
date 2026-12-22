@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import Integer, case, func, literal, select
+from sqlalchemy import ColumnElement, FromClause, Integer, case, func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -19,6 +20,19 @@ from autoapply_agent.services.application_stages import OPEN_STAGES, Application
 from autoapply_agent.services.application_tracker import follow_up_status
 from autoapply_agent.services.interviews import ACTIVE_STATUSES, day_start, ends_at, zone_named
 from autoapply_agent.services.job_search import as_utc
+
+
+def _task_order(tasks: FromClause, start: datetime) -> tuple[ColumnElement[Any], ...]:
+    """Use the same tie-breakers to select a page and to return its joined rows."""
+
+    at = tasks.c.at
+    return (
+        at < start,
+        case((at >= start, at)),
+        at.desc(),
+        tasks.c.application_id,
+        tasks.c.interview_id.asc().nulls_first(),
+    )
 
 
 async def application_agenda(
@@ -45,38 +59,51 @@ async def application_agenda(
         Interview.status.in_(ACTIVE_STATUSES), Interview.starts_at < end
     )
     tasks = follow_ups.union_all(rounds).subquery()
-    at = tasks.c.at
-    backlog = at < start
     active = (
         select(tasks)
         .join(Application, Application.id == tasks.c.application_id)
         .where(Application.archived.is_(False), Application.stage.in_(OPEN_STAGES))
+        .cte("active_tasks")
     )
-    counts = active.with_only_columns(func.count(), func.count(case((backlog, 1))))
-    total, backlog_count = (await session.execute(counts)).one()
-    page = (
-        active.add_columns(
-            Application.stage, Application.next_action, Job.title, Job.company, Interview
+    # A concurrent edit must not change the page between counting and reading it.
+    # Keep the counts row even when the offset skips every task.
+    counts = (
+        select(
+            func.count().label("total"),
+            func.count(case((active.c.at < start, 1))).label("backlog_count"),
         )
-        .join(Job, Job.id == Application.job_id)
-        .outerjoin(Interview, Interview.id == tasks.c.interview_id)
+        .select_from(active)
+        .subquery()
+    )
+    page = (
+        select(active).order_by(*_task_order(active, start)).limit(limit).offset(offset).subquery()
+    )
+    query = (
+        select(
+            counts,
+            page,
+            Application.stage,
+            Application.next_action,
+            Job.title,
+            Job.company,
+            Interview,
+        )
+        .select_from(counts.outerjoin(page, true()))
+        .outerjoin(Application, Application.id == page.c.application_id)
+        .outerjoin(Job, Job.id == Application.job_id)
+        .outerjoin(Interview, Interview.id == page.c.interview_id)
         .options(
             load_only(
                 Interview.kind, Interview.round, Interview.starts_at, Interview.duration_minutes
             )
         )
-        .order_by(
-            backlog,
-            case((at >= start, at)),
-            at.desc(),
-            tasks.c.application_id,
-            tasks.c.interview_id.asc().nulls_first(),
-        )
-        .limit(limit)
-        .offset(offset)
+        .order_by(*_task_order(page, start))
     )
+    rows = (await session.execute(query)).all()
     items: list[AgendaFollowUpRead | AgendaInterviewRead] = []
-    for row in await session.execute(page):
+    for row in rows:
+        if row.application_id is None:
+            continue
         instant = as_utc(row.at)
         interview = row.Interview
         if interview is None:
@@ -119,7 +146,7 @@ async def application_agenda(
         timezone=timezone,
         window_start=start,
         window_end=end,
-        total=total,
-        backlog_count=backlog_count,
+        total=rows[0].total,
+        backlog_count=rows[0].backlog_count,
         items=items,
     )

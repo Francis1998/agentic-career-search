@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete
@@ -183,6 +184,42 @@ def test_agenda_pages_ties_before_backlog_and_reflects_manual_changes(
     remaining = client.get("/applications/agenda").json()
     assert (remaining["total"], remaining["backlog_count"]) == (1, 0)
     assert remaining["items"][0]["interview_id"] == second["id"]
+
+
+def test_agenda_page_and_counts_share_a_snapshot_during_rejection(
+    client: TestClient, pin_now: Callable[[datetime], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin_now(BEFORE_FALL_BACK)
+    at = "2026-10-29T19:00:00Z"
+    closing = track(client, ACME, stage="interview", next_action_at="2026-10-28T15:00:00Z")
+    schedule(client, closing, starts_at=at)
+    other = track(client, HOOLI, next_action_at=at)
+
+    # Let another request close the application just after the first database read.
+    execute = AsyncSession.execute
+
+    async def reject_after_read(session: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        result = await execute(session, *args, **kwargs)
+        monkeypatch.setattr(AsyncSession, "execute", execute)
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url=client.base_url) as writer:
+            rejection = await writer.patch(f"/applications/{closing}", json={"stage": "rejected"})
+            assert rejection.status_code == 200, rejection.text
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", reject_after_read)
+    url = "/applications/agenda?limit=2&offset=1"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert (page["total"], page["backlog_count"]) == (3, 1)
+    assert [(item["application_id"], item["status"]) for item in page["items"]] == [
+        (other, "due"),
+        (closing, "overdue"),
+    ]
+
+    refreshed = client.get(url).json()
+    assert (refreshed["total"], refreshed["backlog_count"], refreshed["items"]) == (1, 0, [])
 
 
 def test_agenda_excludes_closed_work_and_rejects_invalid_windows(
