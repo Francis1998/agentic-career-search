@@ -13,10 +13,11 @@ bookkeeping only: nothing books a meeting or sends an invitation.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.api.deps import Clock, get_clock, get_session, get_settings
@@ -42,7 +43,11 @@ from autoapply_agent.services.interview_export import (
     render_interviews_json,
 )
 from autoapply_agent.services.interviews import (
+    EARLIEST_START,
+    MAX_DURATION_MINUTES,
     MAX_WINDOW_DAYS,
+    MIN_DURATION_MINUTES,
+    AvailabilityWindow,
     InterviewerNotFoundError,
     InterviewFilters,
     InterviewNotFoundError,
@@ -54,6 +59,7 @@ from autoapply_agent.services.interviews import (
     checked_start,
     delete_interview,
     get_interview,
+    interview_availability,
     list_interviews,
     schedule_interview,
     update_interview,
@@ -419,6 +425,56 @@ async def interview_calendar(
         content=document,
         media_type=ICS_MEDIA_TYPE,
         headers={"Content-Disposition": 'inline; filename="interviews.ics"'},
+    )
+
+
+def _iso_timestamp(value: str) -> str:
+    """Require a date and time rather than Pydantic's implicit Unix timestamps."""
+
+    if "T" not in value.upper():
+        raise ValueError("Use an ISO 8601 timestamp with T and a UTC offset")
+    return value
+
+
+def _availability_utc(value: datetime) -> datetime:
+    """Normalize both offsets before comparing instants or querying SQLite."""
+
+    try:
+        instant = value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("Datetime is outside the supported UTC range") from None
+    if instant < EARLIEST_START:
+        raise ValueError("Use an instant on or after 2000-01-01T00:00:00Z")
+    return instant
+
+
+AvailabilityTime = Annotated[
+    AwareDatetime, BeforeValidator(_iso_timestamp), AfterValidator(_availability_utc)
+]
+
+
+@router.get("/interviews/availability")
+async def get_interview_availability(
+    start: Annotated[AvailabilityTime, Query(description="Inclusive time with UTC offset.")],
+    end: Annotated[AvailabilityTime, Query(description="Exclusive time with UTC offset.")],
+    duration_minutes: int = Query(ge=MIN_DURATION_MINUTES, le=MAX_DURATION_MINUTES),
+    session: AsyncSession = Depends(get_session),
+) -> list[AvailabilityWindow]:
+    """List maximal free UTC windows of at least the requested elapsed duration.
+
+    Only scheduled and rescheduled rounds on unarchived applications block time.
+    No external calendars are checked and no time is reserved.
+    """
+
+    if not timedelta(0) < end - start <= timedelta(days=MAX_WINDOW_DAYS):
+        invalid(
+            ("query", "end"),
+            "availability_range",
+            f"end must be after start and at most {MAX_WINDOW_DAYS} days later",
+            end.isoformat(),
+        )
+    return await interview_availability(
+        session, start=start, end=end, duration_minutes=duration_minutes
     )
 
 

@@ -26,6 +26,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, Select, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from autoapply_agent.db.models import (
     Application,
@@ -456,6 +457,47 @@ def _conditions(
     if not filters.include_archived:
         conditions.append(Application.archived.is_(False))
     return conditions
+
+
+@dataclass(frozen=True, slots=True)
+class AvailabilityWindow:
+    """A maximal interview-free interval in UTC, excluding its end."""
+
+    starts_at: datetime
+    ends_at: datetime
+
+
+async def interview_availability(
+    session: AsyncSession, *, start: datetime, end: datetime, duration_minutes: int
+) -> list[AvailabilityWindow]:
+    """Subtract active rounds from a validated UTC range, keeping exact fits."""
+
+    minimum = timedelta(minutes=duration_minutes)
+    if end - start < minimum:
+        return []
+
+    # Include rounds already in progress without scanning the entire interview history.
+    earliest = start - timedelta(minutes=MAX_DURATION_MINUTES)
+    filters = InterviewFilters(when=InterviewWhen.ALL, statuses=ACTIVE_STATUSES)
+    statement = (
+        select(Interview)
+        .options(load_only(Interview.starts_at, Interview.duration_minutes))
+        .join(Application, Application.id == Interview.application_id)
+        .where(*_conditions(filters, earliest, end))
+        .order_by(Interview.starts_at)
+    )
+    windows: list[AvailabilityWindow] = []
+    cursor = start
+    for interview in await session.scalars(statement):
+        busy_start = as_utc(interview.starts_at)
+        if busy_start - cursor >= minimum:
+            windows.append(AvailabilityWindow(cursor, busy_start))
+        cursor = max(cursor, ends_at(interview))
+        if cursor >= end:
+            return windows
+    if end - cursor >= minimum:
+        windows.append(AvailabilityWindow(cursor, end))
+    return windows
 
 
 async def interviewers_of(
