@@ -273,6 +273,10 @@ class LLMEnrichmentService:
             response = await client.post(endpoint, headers=headers, json=payload)
             response.raise_for_status()
             body = response.json()
+        # This one-shot request sets neither tools nor stop sequences. Older
+        # replies can omit the reason, but only end_turn confirms completion.
+        if not isinstance(body, dict) or body.get("stop_reason", "end_turn") != "end_turn":
+            return None
         chunks = body["content"]
         summary = self._extract_anthropic_text(chunks)
         if not summary:
