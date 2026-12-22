@@ -69,7 +69,7 @@ flowchart LR
     W --> AD["119 source adapters<br/>Greenhouse · Lever · Workday · JSON-LD …"]
     AD --> SCORE["Deterministic scoring<br/>+ planning"]
     SCORE --> DT["Decision trace<br/>agent_decision + run events"]
-    SCORE -. optional .-> LLM["LLM enrichment<br/>GPT-6 / 6.2 · Claude 5.5 / Fable 5.2<br/>Gemini 3.8 / 4 · Kimi K3.1"]
+    SCORE -. optional .-> LLM["LLM enrichment<br/>GPT-6.3 Astra · Claude Opus / Sonnet 5.6<br/>Gemini 4 Carbon · Kimi K3.1 Pro"]
     LLM -.-> DT
     DT --> DB[("Jobs + run events")]
     DB --> API["Search · export · Atom feed<br/>GET /jobs …"]
@@ -270,7 +270,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Offer workbench | `POST /offers/compare`: side-by-side comparison of 2–20 offers with 4-year custom vesting schedules, COL normalization, configurable comp/cash/PTO/work-mode weights, vesting-cliff & deadline risk flags, and JSON / Markdown / OWASP-safe CSV export | [Offer workbench guide](docs/guides/OFFER_WORKBENCH_GUIDE.md) |
 | Run schedules | `/schedules`: recurring discovery runs every N minutes (≥ 15) or on a 5-field cron in an IANA time zone (DST gaps skipped, repeated hours fire once); overlap `skip` / `buffer_one`, missed fires coalesced into one run, pause with a note, trigger now, deterministic jitter, exactly-once claims, append-only history, cron preview; MCP `list_schedules` / `get_schedule`; discovery only | [Run schedules guide](docs/guides/RUN_SCHEDULES_GUIDE.md) |
 | AI assistants (MCP) | Read-only stdio MCP server: search, decision traces, plain-language score explanations, runs and events; audit log with hashed arguments | [MCP server guide](docs/guides/MCP_SERVER_GUIDE.md) |
-| LLM enrichment | Optional summaries from GPT-6 / 6.2, Claude 5.5 / Fable 5.2, Gemini 3.8 / 4 or Kimi K3.1 models | [CONFIGURATION.md](CONFIGURATION.md) |
+| LLM enrichment | Optional summaries from one [configured model](#llm-enrichment-current-model-stack) (GPT, Claude, Gemini or Kimi) | [CONFIGURATION.md](CONFIGURATION.md) |
 | Alerts | Poll the Atom feed; a separate fail-soft webhook helper can be called by integrations, not by the built-in worker | [Webhook guide](docs/guides/PRIORITY_ALERT_WEBHOOK_GUIDE.md) |
 | Career toolkit | 175+ offline, human-in-the-loop helpers (fit, salary bands, interview prep, offer and benefit gap advisors) | [Use-case catalog](docs/USE_CASE_CATALOG.md) |
 | Operations | Health probes, Alembic migrations, CI (ruff, mypy, pytest), weekly security scan | [DEPLOYMENT.md](docs/DEPLOYMENT.md) |
@@ -282,10 +282,10 @@ a job. A successful reply adds `raw.llm_enrichment`, a plan note and an
 `agent.llm_enrichment` event; it doesn't change the score or execute a tool. Without a
 key or usable reply, the deterministic trace stands.
 
-Model names verified against official documentation on **2026-12-19 PT**:
+Model names verified against official documentation on **2026-12-22 PT**:
 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
-[Claude Opus 5.5 and Fable 5.2](https://platform.claude.com/docs/en/models/overview),
-[Gemini 4 Carbon](https://aistudio.google.com/docs/models) and
+[Claude Opus 5.6, Sonnet 5.6, Haiku 5.5 and Fable 5.2](https://platform.claude.com/docs/en/models/overview),
+[Gemini 4 Carbon](https://aistudio.google.com/docs/models/gemini-4-carbon) and
 [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), and
 [Kimi K3.1 Pro](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing).
 These are configurable choices, not live compatibility checks. The table shows the
@@ -294,23 +294,24 @@ implemented adapters and their defaults. The application agenda uses none of the
 | Provider | `LLM_PROVIDER` | Default model | Request shape |
 |---|---|---|---|
 | [OpenAI](https://developers.openai.com/api/docs/models) | `gpt` | `gpt-6-luna` | Chat Completions without tools; `reasoning_effort` from `OPENAI_REASONING_EFFORT` (`none`, so `temperature` is allowed); `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason, so they get `low` instead of `none` / `minimal` and no `temperature` |
-| [Anthropic](https://platform.claude.com/docs/en/models/overview) | `claude` | `claude-haiku-5-5` | Messages API; `output_config.effort` from `CLAUDE_EFFORT` (`low`); no sampling parameters (Claude 5.5 and Fable 5.2 return 400 for custom values) |
+| [Anthropic](https://platform.claude.com/docs/en/models/overview) | `claude` | `claude-haiku-5-5` | Messages API; `output_config.effort` from `CLAUDE_EFFORT` (`low`); no sampling parameters. Only visible text counts; truncated or refused replies are discarded. |
 | [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-3.8-flash` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4 keeps Google's default output limit; no sampling parameters |
 | [Moonshot Kimi](https://platform.kimi.ai/docs/api/models-overview.md) | `kimi` | `kimi-k3.1-pro` | OpenAI-compatible; `reasoning_effort: low`; `temperature` is fixed at 1.0 by K3 and never sent |
 
 <details>
-<summary>Other model choices and provider release notes (2026-12-06)</summary>
+<summary>Other model choices and provider release notes</summary>
 
 - OpenAI: `gpt-6.1-terra` (fast and efficient),
   [`gpt-6.2-sol`](https://developers.openai.com/api/docs/models/gpt-6.2-sol) (released
   2026-11-17; OpenAI's go-to model for everyday work and agents, at the price of the
   `gpt-6.1-sol` it supersedes),
-  [`gpt-6.2-astra`](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (released
-  2026-11-17; flagship for the hardest work, with input and output prices 20% below the
-  `gpt-6-astra` it supersedes). `gpt-6.1-sol` and `gpt-6-astra` remain available.
-- Anthropic: `claude-sonnet-5-5`, `claude-opus-5-5` (Anthropic's recommended starting
-  point), `claude-fable-5-2` (demanding reasoning and long-horizon agentic work; needs
-  30-day data retention).
+  [`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+  (flagship for the hardest work).
+- Anthropic: `claude-sonnet-5-6` balances speed and reasoning. `claude-opus-5-6`
+  is Anthropic's recommended starting point for most workloads, and `claude-fable-5-2`
+  targets demanding reasoning. Opus 5.6 and Fable 5.2 require
+  [30-day retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+  unless your organization qualifies for zero data retention on that model.
 - Google: `gemini-3.5-flash-lite` (cheapest),
   [`gemini-4-hydrogen`](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen)
   (released 2026-11-12; Google's recommended upgrade from Gemini 3.8 Flash, at twice its

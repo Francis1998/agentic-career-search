@@ -27,7 +27,7 @@ copy or edit `.env.example` for the demo.
 | `KIMI_MODEL` | `kimi-k3.1-pro` | Kimi model; K3 models get `reasoning_effort: low` |
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi base URL (`https://api.moonshot.cn/v1` for mainland-China accounts) |
 | `CLAUDE_API_KEY` | _empty_ | Anthropic Claude API key |
-| `CLAUDE_MODEL` | `claude-haiku-5-5` | Claude model; `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` take the same request shape |
+| `CLAUDE_MODEL` | `claude-haiku-5-5` | [Claude models](https://platform.claude.com/docs/en/models/overview) (verified 2026-12-22): `claude-sonnet-5-6`, `claude-opus-5-6` and `claude-fable-5-2` are alternatives. Check [retention requirements](#llm-enrichment-enabled-claude-example) before choosing Opus or Fable. |
 | `CLAUDE_EFFORT` | `low` | Claude `output_config.effort` (`low`…`max`); empty omits it |
 | `OPENAI_API_KEY` | _empty_ | GPT / OpenAI-compatible API key |
 | `OPENAI_MODEL` | `gpt-6-luna` | GPT model name; OpenAI's current flagships are `gpt-6.3-astra` (hardest tasks, verified 2026-12-13) and `gpt-6.2-sol` (everyday work) |
@@ -89,9 +89,16 @@ LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=claude
 CLAUDE_API_KEY=your_key_here
 CLAUDE_MODEL=claude-haiku-5-5
-# CLAUDE_MODEL=claude-fable-5-2   # demanding reasoning; needs 30-day data retention
+# CLAUDE_MODEL=claude-sonnet-5-6  # balance speed and reasoning
+# CLAUDE_MODEL=claude-opus-5-6    # check retention below
+# CLAUDE_MODEL=claude-fable-5-2   # check retention below
 CLAUDE_EFFORT=low
 ```
+
+Opus 5.6 and Fable 5.2 require 30-day data retention unless your organization
+qualifies for zero data retention on that model. Review Anthropic's
+[model-specific requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+before sending job data.
 
 ### LLM enrichment enabled (GPT example)
 
@@ -148,8 +155,8 @@ routed) as shown, retired ids error.
 | `gemini-4-argon` | Deprecated 2026-12-01 | Argon through 2026-12-14; from 2026-12-15 Google serves every request with `gemini-4-carbon` at Carbon rates (same schema and rate limits) | `gemini-4-carbon` (direct replacement) or `gemini-4-neon` (faster, lower per-turn token spend) |
 | `gemini-2.5-pro` | Deprecated; routed since 2026-12-01 | `gemini-3.8-flash` at its rates, but still the pre-Gemini 3 request shape (1,024-token cap, no `thinkingLevel`) | `gemini-3.8-flash` (the default) |
 | `gemini-2.5-flash` | Deprecated; routed since 2026-12-01 | `gemini-3.5-flash-lite` at its rates, with the same pre-Gemini 3 shape (`gemini-2.5-flash-lite` is not deprecated) | `gemini-3.5-flash-lite` |
-| `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` | Retired 2026-11-30 | An error, so enrichment falls back to deterministic-only output | `claude-sonnet-5-5` |
-| `claude-opus-4-5`, `claude-opus-4-5-20251101` | Deprecated; retiring from the Claude API on 2027-01-22 | Opus 4.5 until then | `claude-opus-5-5` |
+| `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` | Retired 2026-11-30 | An error, so enrichment falls back to deterministic-only output | `claude-sonnet-5-6` |
+| `claude-opus-4-5`, `claude-opus-4-5-20251101` | Deprecated; retiring from the Claude API on 2027-01-22 | Opus 4.5 until then | `claude-opus-5-6` (check [retention](#llm-enrichment-enabled-claude-example)) |
 | Kimi K2.6, Kimi K2.7 Code | Retiring at the end of December 2026 | K2 until then (`max_tokens`, no `reasoning_effort`) | `kimi-k3.1-pro` |
 
 - Gemini 4 Carbon (and the deprecated Argon) now costs the Standard $4 input, $20 output
@@ -201,9 +208,9 @@ Client configuration examples: [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP
   GPT-6.2 migration advice) and never `temperature`. The match uses the model id, also
   behind a gateway prefix (`openai/gpt-6.2-sol`); for a deployment alias that hides the
   id, set `OPENAI_REASONING_EFFORT=low` or higher.
-- `claude-fable-5-2` always thinks (adaptive thinking cannot be turned off) and requires
-  30-day data retention: a request from an organization or workspace without it (for
-  example under zero data retention) returns HTTP 400, so enrichment falls back to
-  deterministic-only output.
+- Claude enrichment uses only visible `text` blocks. When the Messages API reports a
+  [stop reason](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons),
+  only `end_turn` is accepted. A truncated or refused reply leaves the deterministic
+  result intact, even if the HTTP 200 response contains partial text.
 - Kimi K2 models are retiring by the end of December 2026 and closed to new users on
   2026-10-31; use a K3 model such as `kimi-k3.1-pro`.
