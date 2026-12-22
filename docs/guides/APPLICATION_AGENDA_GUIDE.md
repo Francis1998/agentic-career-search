@@ -102,7 +102,27 @@ follow-up before rounds in increasing `interview_id` order. Every round counts o
 one reminder stays one reminder even with multiple rounds. `total` counts all tasks
 before paging; `backlog_count` is the subset before `window_start`. An overdue task
 from earlier today is not backlog. Increase `offset` by `limit` for the next page.
-Refresh from zero after edits or a change of day.
+Each response reads the counts and page from one database snapshot. Separate
+requests can see different data. Refresh from zero after edits or a change of day.
+
+### Replay a rejection during paging
+
+Run this from the repository root after the development setup. It uses fictional
+jobs, an isolated SQLite database and in-process HTTP requests; no server is needed.
+
+```bash
+uv run --offline --frozen pytest -q tests/integration/test_interviews_api.py::test_agenda_page_and_counts_share_a_snapshot_during_rejection
+```
+
+Two applications have tasks at the same instant: a round on the first and a
+reminder on the second. The first also has a reminder from yesterday. While
+`GET /applications/agenda?limit=2&offset=1` is reading, a second request marks
+the first application `rejected`.
+
+The in-flight read skips the round and returns both reminders (`total: 3`,
+`backlog_count: 1`). Repeating that query returns an empty page with `total: 1`
+and `backlog_count: 0`: the offset now skips the only remaining reminder.
+An empty page with the old counts would mix the two states.
 
 ## Reading a task
 
