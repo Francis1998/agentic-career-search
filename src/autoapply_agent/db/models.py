@@ -1,4 +1,4 @@
-"""Database models: runs, events, sources, jobs, applications, interviews, contacts, schedules."""
+"""Database models: runs, sources, jobs, applications, interviews, schedules, saved searches."""
 
 from __future__ import annotations
 
@@ -597,3 +597,49 @@ class InterviewInterviewer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     interview_id: Mapped[int] = mapped_column(Integer, ForeignKey("interviews.id"), nullable=False)
     contact_id: Mapped[int] = mapped_column(Integer, ForeignKey("contacts.id"), nullable=False)
+
+
+class SavedSearch(Base):
+    """A named set of ``GET /jobs`` filters the user comes back to.
+
+    ``filters`` holds the request parameters as given (``hours_old`` stays relative, so it
+    is applied again on every read), without the ones that were not set. What the user has
+    already seen is recorded per job in :class:`SavedSearchSeen`.
+    """
+
+    __tablename__ = "saved_searches"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_saved_searches_name"),
+        # AUTOINCREMENT: a reused id would hand a deleted search's feed URL to a new one.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    filters: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    # Set by the service: acknowledging jobs must not look like an edit of the search.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class SavedSearchSeen(Base):
+    """One job the user acknowledged for one saved search.
+
+    ``seen_at`` is never earlier than the job's own ``created_at``. A row whose ``seen_at``
+    is earlier belongs to a deleted job whose id SQLite handed out again, and is ignored.
+    """
+
+    __tablename__ = "saved_search_seen"
+
+    saved_search_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("saved_searches.id", ondelete="CASCADE"), primary_key=True
+    )
+    job_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
