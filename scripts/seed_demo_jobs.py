@@ -178,6 +178,53 @@ async def _demo_sources(session: AsyncSession) -> list[SourceConfig]:
     return sources
 
 
+async def add_demo_run(session: AsyncSession) -> str:
+    """Add one completed demo run with its captured jobs (the caller commits).
+
+    Returns:
+        The new run id.
+    """
+
+    now = utc_now()
+    run = Run(
+        id=str(uuid.uuid4()),
+        status=RunStatus.COMPLETED.value,
+        query="python backend remote",
+        started_at=now,
+        finished_at=now,
+    )
+    sources = await _demo_sources(session)
+    session.add(run)
+    for index, external_id, title, company, location, url, score, tier, hours_ago in DEMO_JOBS:
+        source = sources[index]
+        raw: dict[str, object] = {
+            "source": source.source_type,
+            "agent_decision": {"priority_tier": tier},
+        }
+        compensation = compensation_from_text(DEMO_DESCRIPTIONS.get(external_id))
+        if external_id in DEMO_DESCRIPTIONS:
+            raw["description"] = DEMO_DESCRIPTIONS[external_id]
+        if compensation is not None:
+            raw["compensation"] = compensation.to_payload()
+        session.add(
+            Job(
+                run_id=run.id,
+                source_config_id=source.id,
+                external_id=external_id,
+                title=title,
+                location=location,
+                company=company,
+                url=url,
+                score=score,
+                plan_steps=["Review fit with the decision trace", "Tailor resume bullets"],
+                raw=raw,
+                created_at=now - timedelta(hours=hours_ago),
+                **compensation_columns(compensation),
+            )
+        )
+    return run.id
+
+
 async def seed_demo_jobs() -> tuple[str, int]:
     """Insert one completed demo run with its captured jobs.
 
@@ -188,48 +235,11 @@ async def seed_demo_jobs() -> tuple[str, int]:
     engine = create_engine(settings.database_url)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-
-    now = utc_now()
-    run = Run(
-        id=str(uuid.uuid4()),
-        status=RunStatus.COMPLETED.value,
-        query="python backend remote",
-        started_at=now,
-        finished_at=now,
-    )
     async with create_session_factory(engine)() as session:
-        sources = await _demo_sources(session)
-        session.add(run)
-        for index, external_id, title, company, location, url, score, tier, hours_ago in DEMO_JOBS:
-            source = sources[index]
-            raw: dict[str, object] = {
-                "source": source.source_type,
-                "agent_decision": {"priority_tier": tier},
-            }
-            compensation = compensation_from_text(DEMO_DESCRIPTIONS.get(external_id))
-            if external_id in DEMO_DESCRIPTIONS:
-                raw["description"] = DEMO_DESCRIPTIONS[external_id]
-            if compensation is not None:
-                raw["compensation"] = compensation.to_payload()
-            session.add(
-                Job(
-                    run_id=run.id,
-                    source_config_id=source.id,
-                    external_id=external_id,
-                    title=title,
-                    location=location,
-                    company=company,
-                    url=url,
-                    score=score,
-                    plan_steps=["Review fit with the decision trace", "Tailor resume bullets"],
-                    raw=raw,
-                    created_at=now - timedelta(hours=hours_ago),
-                    **compensation_columns(compensation),
-                )
-            )
+        run_id = await add_demo_run(session)
         await session.commit()
     await engine.dispose()
-    return run.id, len(DEMO_JOBS)
+    return run_id, len(DEMO_JOBS)
 
 
 if __name__ == "__main__":

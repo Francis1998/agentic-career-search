@@ -1,7 +1,7 @@
 """JobSpy-style search, filters and pagination over persisted jobs.
 
-``GET /jobs``, ``GET /jobs/export`` and ``GET /jobs/feed.atom`` all build their
-queries here, so every surface applies exactly the same filter semantics.
+``GET /jobs``, ``GET /jobs/export``, ``GET /jobs/feed.atom`` and saved searches all build
+their queries here, so every surface applies exactly the same filter semantics.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from sqlalchemy import ColumnElement, and_, func, not_, or_, select, true, tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Job
+from autoapply_agent.services.compensation import normalize_currency
 from autoapply_agent.services.cross_source_dedup import normalize_company, normalize_title
 
 REMOTE_LOCATION_KEYWORDS: tuple[str, ...] = (
@@ -187,6 +188,69 @@ def salary_filter_error(filters: JobSearchFilters) -> tuple[str, str] | None:
     return None
 
 
+class JobFilterError(ValueError):
+    """A filter combination that cannot run; each surface reports it in its own shape.
+
+    Args:
+        parameter: Name of the filter to blame.
+        message: What is wrong with it.
+        kind: Machine-readable error type.
+    """
+
+    def __init__(self, parameter: str, message: str, *, kind: str = "value_error") -> None:
+        super().__init__(message)
+        self.parameter = parameter
+        self.message = message
+        self.kind = kind
+
+
+def resolve_filters(
+    *,
+    now: datetime,
+    created_after: datetime | None = None,
+    hours_old: int | None = None,
+    salary_currency: str | None = None,
+    **filters: Any,
+) -> JobSearchFilters:
+    """Turn the request parameters of ``GET /jobs`` into filters.
+
+    The single place that combines ``created_after`` with ``hours_old`` and checks the pay
+    filters, shared by the query string of ``GET /jobs`` and by saved searches.
+
+    Args:
+        now: Current time, the reference for ``hours_old``.
+        created_after: Capture-time lower bound.
+        hours_old: Capture-age upper bound in hours.
+        salary_currency: ISO 4217 code in any case.
+        **filters: The remaining :class:`JobSearchFilters` fields.
+
+    Returns:
+        Filters; ``created_after`` and ``hours_old`` combine into the later bound.
+
+    Raises:
+        JobFilterError: If ``created_after`` falls outside the UTC range, the currency is not
+            ISO 4217, a pay bound comes without a currency or the pay bounds are reversed.
+    """
+
+    try:
+        window_start = capture_window_start(created_after, hours_old, now=now)
+    except OverflowError as exc:
+        # Only ``created_after`` can overflow: ``hours_old`` is bounded to one year.
+        raise JobFilterError(
+            "created_after",
+            "Datetime is outside the supported UTC range",
+            kind="datetime_utc_range",
+        ) from exc
+    currency = normalize_currency(salary_currency)
+    if salary_currency is not None and currency is None:
+        raise JobFilterError("salary_currency", "Unknown ISO 4217 currency code")
+    resolved = JobSearchFilters(created_after=window_start, salary_currency=currency, **filters)
+    problem = salary_filter_error(resolved)
+    if problem is not None:
+        raise JobFilterError(*problem)
+    return resolved
+
+
 def is_remote_location(location: str | None) -> bool:
     """Apply the remote rule used by the ``remote`` filter to one location.
 
@@ -339,19 +403,55 @@ def _after(job: Job, sort: JobSort) -> ColumnElement[bool]:
     return tuple_(Job.created_at, Job.id) < (job.created_at, job.id)
 
 
+class PostingIndex:
+    """Groups stored jobs into distinct postings, whatever the filters are.
+
+    Feed it every stored job in capture order (``created_at``, then ``id``). A job joins the
+    posting of an earlier job with the same URL (case-insensitive) or the same
+    :func:`posting_key`; when the two lookups find different postings, the one first seen
+    earlier wins. A job's posting depends only on earlier captures, so it never changes as
+    new captures arrive.
+    """
+
+    def __init__(self) -> None:
+        self._by_url: dict[str, PostingIdentity] = {}
+        self._by_key: dict[str, PostingIdentity] = {}
+        self._order: dict[PostingIdentity, int] = {}
+
+    def add(
+        self,
+        *,
+        url: str,
+        title: str,
+        company: str | None,
+        location: str | None,
+        created_at: datetime,
+    ) -> PostingIdentity:
+        """Assign the next job in capture order to its posting."""
+
+        url_key = url.strip().lower()
+        key = posting_key(title, company, location)
+        lookups = (self._by_url.get(url_key), self._by_key.get(key))
+        known = [found for found in lookups if found is not None]
+        if known:
+            identity = min(known, key=self._order.__getitem__)
+        else:
+            identity = PostingIdentity(url=url, first_seen=as_utc(created_at))
+            self._order[identity] = len(self._order)
+        self._by_url.setdefault(url_key, identity)
+        self._by_key.setdefault(key, identity)
+        return identity
+
+
 async def _distinct_postings(
     session: AsyncSession, filters: JobSearchFilters
 ) -> list[tuple[int, PostingIdentity]]:
     """Collapse matching jobs into distinct postings, in the requested order.
 
-    Identity ignores the filters: every stored job is visited in capture order
-    (``created_at``, then ``id``) and joins the posting of an earlier job with the
-    same URL (case-insensitive) or the same :func:`posting_key`; when the two lookups
-    find different postings, the one first seen earlier wins. A job's posting depends
-    only on earlier captures, so it never changes as new captures arrive. The filters
-    only decide which postings match and which capture represents each one (the first
-    matching capture), so a posting keeps its identity when, for example,
-    ``hours_old`` drops its oldest captures. Only narrow columns are loaded.
+    Identity ignores the filters (see :class:`PostingIndex`). The filters only decide
+    which postings match and which capture represents each one (the first matching
+    capture), so a posting keeps its identity when, for example, ``hours_old`` drops its
+    oldest captures. Only narrow columns are loaded.
 
     Args:
         session: Active async DB session.
@@ -376,23 +476,13 @@ async def _distinct_postings(
         Job.created_at,
         matches,
     ).order_by(Job.created_at.asc(), Job.id.asc())
-    by_url: dict[str, PostingIdentity] = {}
-    by_key: dict[str, PostingIdentity] = {}
-    first_seen_order: dict[PostingIdentity, int] = {}
+    index = PostingIndex()
     representatives: dict[PostingIdentity, tuple[int, float, int | None]] = {}
-    rows = (await session.execute(statement)).all()
-    for position, row in enumerate(rows):
+    for row in (await session.execute(statement)).all():
         job_id, url, title, company, location, score, salary, created_at, matched = row
-        url_key = url.strip().lower()
-        key = posting_key(title, company, location)
-        known = [found for found in (by_url.get(url_key), by_key.get(key)) if found is not None]
-        if known:
-            identity = min(known, key=first_seen_order.__getitem__)
-        else:
-            identity = PostingIdentity(url=url, first_seen=as_utc(created_at))
-            first_seen_order[identity] = position
-        by_url.setdefault(url_key, identity)
-        by_key.setdefault(key, identity)
+        identity = index.add(
+            url=url, title=title, company=company, location=location, created_at=created_at
+        )
         if matched and identity not in representatives:
             representatives[identity] = (job_id, score, salary)
 
@@ -422,7 +512,7 @@ async def _distinct_postings(
     return [(job_id, identity) for identity, (job_id, _, _) in order]
 
 
-async def _load_in_order(session: AsyncSession, job_ids: Sequence[int]) -> list[Job]:
+async def load_jobs_in_order(session: AsyncSession, job_ids: Sequence[int]) -> list[Job]:
     """Load jobs by id, preserving the order of ``job_ids``."""
 
     if not job_ids:
@@ -456,7 +546,7 @@ async def search_jobs(
         page = postings[offset : offset + limit]
         return JobSearchPage(
             total=len(postings),
-            items=await _load_in_order(session, [job_id for job_id, _ in page]),
+            items=await load_jobs_in_order(session, [job_id for job_id, _ in page]),
             postings=dict(page),
         )
 
@@ -494,7 +584,7 @@ async def iter_jobs(
         if limit is not None:
             job_ids = job_ids[:limit]
         for start in range(0, len(job_ids), _BATCH_SIZE):
-            for job in await _load_in_order(session, job_ids[start : start + _BATCH_SIZE]):
+            for job in await load_jobs_in_order(session, job_ids[start : start + _BATCH_SIZE]):
                 yield job
         return
 
