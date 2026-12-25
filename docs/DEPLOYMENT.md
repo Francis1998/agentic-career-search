@@ -86,6 +86,9 @@ when discovery captures them again (no backfill).
 
 - The in-process worker polls queued runs; for higher throughput, run a dedicated worker process pattern in future releases.
 - Cancellation is cooperative: active runs finish the current source step before stopping.
+- A run whose process was killed ends as `failed` once a worker has seen no sign of life from
+  it for 2 minutes ([run states](../ARCHITECTURE.md#run-state-transitions)). When several hosts
+  share one database, keep their clocks in sync, because the check compares timestamps.
 - The in-process scheduler (`ENABLE_SCHEDULER`, `SCHEDULER_TICK_SECONDS`) queues the runs of due
   [run schedules](guides/RUN_SCHEDULES_GUIDE.md). Each fire is claimed exactly once, so it is safe
   in every replica; fires missed while the service is down become one run when it restarts.

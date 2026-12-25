@@ -69,10 +69,12 @@ no plan executor. Join each job to its `agent.decision` event by run ID and post
 | `running` | `cancel_requested` | API cancel while run is active |
 | `running` | `completed` | All enabled sources processed |
 | `running` | `cancelled` | Worker observes `cancel_requested` flag |
-| `running` | `failed` | Unhandled execution error |
-| `cancel_requested` | `cancelled` | Worker marks cancellation during processing |
+| `running` | `failed` | Unhandled execution error, or the worker process died (see below) |
+| `cancel_requested` | `cancelled` | Worker marks cancellation during processing, or its process died |
 
 When no enabled source configs match a run, the worker sets `completed` and emits `run.no_sources` without emitting `run.completed`.
+
+While a worker processes a run it refreshes the run's `updated_at` every 15 seconds. Every worker checks at start, and then between runs, for active runs that were not refreshed for 2 minutes: their process was killed or lost power. It ends them as `failed` (`cancelled` if a cancel was requested) with `"reason": "worker_stopped"` in the event payload. They are not queued again, and the jobs they had already stored stay in the feed.
 
 ## Persistence Model
 
