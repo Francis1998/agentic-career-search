@@ -539,6 +539,7 @@ Deleting a schedule deletes its history; the runs it queued, and their jobs, sta
 | --- | --- |
 | `next_run_at` passes but nothing happens | `ENABLE_SCHEDULER=false`, or the API is not running (fires are then coalesced when it returns). A fire also waits up to `SCHEDULER_TICK_SECONDS`. |
 | Runs stay `queued`, later fires are `skipped_overlap` | The worker is off (`ENABLE_WORKER=false`) or busy; queued runs count as active. Cancel the stuck run or start the worker. |
+| `skipped_overlap` right after the API was killed during a run | The interrupted run still counts as active. A worker ends it as `failed` about 2 minutes after it last made progress; the next fire or trigger then queues a run. |
 | `422 cron_invalid … fires 5 minute(s) apart` | The 15-minute floor; use `*/15` or a coarser expression. |
 | `422 timezone_invalid` | Use an IANA name (`America/New_York`, not `EST`); on Windows install `tzdata`. |
 | A daily 02:30 schedule skipped a day in March | Spring-forward gap: 02:30 did not exist that day. Pick a time outside 02:00–03:00. |
