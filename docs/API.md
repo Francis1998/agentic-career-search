@@ -233,6 +233,28 @@ list with types such as `cron_invalid`, `timezone_invalid` and `schedule_cadence
 
 Details: [Run Schedules Guide](guides/RUN_SCHEDULES_GUIDE.md).
 
+## Saved searches
+
+Named `GET /jobs` filters and the matches that were not acknowledged yet. Reading never marks
+a job as seen. Errors are `{"detail": ...}`; invalid input is the standard `422` list.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/saved-searches` | Create from `{name, filters?, mark_existing_seen?}` → `201` + `Location`; `409` name taken or 100 searches exist |
+| `GET` | `/saved-searches` | Overview with `match_count` / `new_count` (`limit` 1–100 / `offset`; `X-Total-Count`), ordered by id |
+| `GET` | `/saved-searches/{search_id}` | One saved search with its counts |
+| `PATCH` | `/saved-searches/{search_id}` | Change `name` or replace `filters`; acknowledgements are kept |
+| `DELETE` | `/saved-searches/{search_id}` | Delete it and its acknowledgements (`204`); jobs stay |
+| `GET` | `/saved-searches/{search_id}/new` | New matches, newest first (`limit` 1–500, `cursor`): `{new_count, match_count, job_ids, jobs, next_cursor}` |
+| `POST` | `/saved-searches/{search_id}/seen` | Acknowledge `{job_ids}` (up to 500): `{acknowledged, already_acknowledged, unknown_job_ids, last_seen_at}` |
+| `GET` | `/saved-searches/{search_id}/feed.atom` | Atom 1.0 feed of the matches (`limit` 1–200) |
+
+- `filters` takes every filter of `GET /jobs` with the same limits, not `sort` or `dedupe`: the
+  matches are those of `GET /jobs?...&dedupe=true`, newest first.
+- A posting is new until one of its captures is acknowledged for this saved search.
+
+Details: [Saved Searches Guide](guides/SAVED_SEARCHES_GUIDE.md).
+
 ## MCP (stdio)
 
 The same data is available read-only to AI assistants through the Model Context Protocol:
@@ -256,9 +278,11 @@ handshake.
 | `list_contacts` | `GET /contacts` (same filters; `limit` ≤ 50) |
 | `list_schedules` | `GET /schedules` (`paused`, `kind`; `limit` ≤ 50) |
 | `get_schedule` | `GET /schedules/{id}` (next five fires) + its most recent `GET /schedules/{id}/history` |
+| `list_saved_searches` | `GET /saved-searches` (`limit` ≤ 50) |
+| `list_new_matches` | `GET /saved-searches/{id}/new` (`limit` ≤ 50, `cursor`); marks nothing as seen |
 
 There are no MCP tools for the routes that change state (`POST /source-configs`, `PATCH`,
-`POST /runs`, `POST /runs/{run_id}/cancel`, `POST`/`PATCH /applications...`, `POST`/`PUT`/`PATCH`/`DELETE /contacts...` and `/interviews...`, `POST`/`PATCH`/`DELETE /schedules...`); `POST /jobs/match`
+`POST /runs`, `POST /runs/{run_id}/cancel`, `POST`/`PATCH /applications...`, `POST`/`PUT`/`PATCH`/`DELETE /contacts...` and `/interviews...`, `POST`/`PATCH`/`DELETE /schedules...` and `/saved-searches...`); `POST /jobs/match`
 only reads. Reference, client
 configuration and privacy notes: [MCP Server Guide](guides/MCP_SERVER_GUIDE.md).
 
