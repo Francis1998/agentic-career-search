@@ -11,17 +11,25 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
+from autoapply_agent.adapters.base import JobCandidate
+from autoapply_agent.adapters.jsonld import JsonLdAdapter
 from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.base import Base
 from autoapply_agent.db.models import Run, RunSchedule, RunStatus
 from autoapply_agent.db.session import create_engine, create_session_factory
 from autoapply_agent.main import create_app
+from autoapply_agent.services import worker as worker_module
+from autoapply_agent.services.runs import INTERRUPTED_AFTER, end_interrupted_runs
+
+if TYPE_CHECKING:
+    from _pytest.monkeypatch import MonkeyPatch
 
 RUN_ID = "11111111-1111-4111-8111-111111111111"
 
@@ -107,3 +115,77 @@ def test_restart_ends_an_interrupted_run_and_frees_its_schedule(
     assert run["status"] == status
     assert [event["event_type"] for event in events] == [event_type]
     assert trigger["outcome"] == "triggered", trigger["reason"]
+
+
+async def _end_as_another_worker(database_url: str, *, refresh_wait: float) -> list[str]:
+    """Age every run past the limit, wait, then look for interrupted runs elsewhere."""
+
+    engine = create_engine(database_url)
+    async with create_session_factory(engine)() as session:
+        aged = utc_now() - INTERRUPTED_AFTER - timedelta(seconds=1)
+        await session.execute(update(Run).values(updated_at=aged))
+        await session.commit()
+        await asyncio.sleep(refresh_wait)
+        ended = await end_interrupted_runs(session, now=utc_now())
+        await session.commit()
+    await engine.dispose()
+    return ended
+
+
+@pytest.mark.parametrize(
+    ("heartbeat_seconds", "status", "last_event", "stored_jobs"),
+    [
+        pytest.param(0.02, "completed", "run.completed", 1, id="refreshed-run-goes-on"),
+        pytest.param(60.0, "failed", "run.failed", 0, id="ended-run-stays-ended"),
+    ],
+)
+def test_second_worker_only_ends_a_run_that_is_not_refreshed(
+    sqlite_database_url: str,
+    monkeypatch: MonkeyPatch,
+    heartbeat_seconds: float,
+    status: str,
+    last_event: str,
+    stored_jobs: int,
+) -> None:
+    """A slow fetch is safe while its worker refreshes the run.
+
+    If the worker was suspended and another one ended the run, it must stop instead of
+    storing jobs and turning ``failed`` into ``completed``.
+    """
+
+    ended: list[str] = []
+
+    async def fetch_while_another_worker_checks(
+        self: JsonLdAdapter, base_url: str, timeout_seconds: float, max_jobs: int
+    ) -> list[JobCandidate]:
+        del self, timeout_seconds, max_jobs
+        ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0.5))
+        return [
+            JobCandidate(
+                external_id="1",
+                title="Python Engineer",
+                location="Remote",
+                company="example.com",
+                url=f"{base_url}/1",
+                raw=None,
+            )
+        ]
+
+    monkeypatch.setattr(worker_module, "HEARTBEAT_SECONDS", heartbeat_seconds)
+    monkeypatch.setattr(JsonLdAdapter, "fetch_jobs", fetch_while_another_worker_checks)
+    source = {"name": "slow", "source_type": "jsonld", "base_url": "https://example.com/jobs"}
+
+    with TestClient(create_app(_settings(sqlite_database_url))) as client:
+        client.post("/source-configs", json=source)
+        run_id = client.post("/runs", json={}).json()["id"]
+        _wait_until_finished(client, run_id)
+    # Leaving the client waits for the worker, so nothing can change after this point.
+    with TestClient(create_app(_settings(sqlite_database_url))) as client:
+        run = client.get(f"/runs/{run_id}").json()
+        events = [event["event_type"] for event in client.get(f"/runs/{run_id}/events").json()]
+        jobs = client.get("/jobs", params={"run_id": run_id}).json()
+
+    assert ended == ([run_id] if status == "failed" else [])
+    assert run["status"] == status, events
+    assert events[-1] == last_event
+    assert len(jobs) == stored_jobs
