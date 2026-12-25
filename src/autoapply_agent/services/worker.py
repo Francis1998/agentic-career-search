@@ -7,6 +7,7 @@ import logging
 from collections.abc import Mapping
 
 from sqlalchemy import Select, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autoapply_agent.adapters.base import CareerSourceAdapter, SourceAdapterError
@@ -17,6 +18,7 @@ from autoapply_agent.services.compensation import compensation_columns
 from autoapply_agent.services.events import append_run_event
 from autoapply_agent.services.llm_enrichment import LLMEnrichmentResult, LLMEnrichmentService
 from autoapply_agent.services.planning import DeterministicPlanningService
+from autoapply_agent.services.runs import HEARTBEAT_SECONDS, end_interrupted_runs, refresh_run
 from autoapply_agent.services.scoring import DeterministicScoringService
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,7 @@ class InProcessWorker:
         self._max_jobs_per_source = max_jobs_per_source
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._next_interrupted_check = 0.0
 
     async def start(self) -> None:
         """Start worker polling task if not already running."""
@@ -83,6 +86,7 @@ class InProcessWorker:
 
         while not self._stop_event.is_set():
             try:
+                await self._end_interrupted_runs()
                 processed = await self._process_one_queued_run()
                 if not processed:
                     await asyncio.wait_for(
@@ -94,6 +98,35 @@ class InProcessWorker:
             except Exception:
                 logger.exception("worker loop iteration failed")
                 await asyncio.sleep(self._poll_interval_seconds)
+
+    async def _end_interrupted_runs(self) -> None:
+        """End runs left active by a dead process: at start, then between runs."""
+
+        clock = asyncio.get_running_loop().time
+        if clock() < self._next_interrupted_check:
+            return
+        self._next_interrupted_check = clock() + HEARTBEAT_SECONDS
+        async with self._session_factory() as session:
+            ended = await end_interrupted_runs(session, now=utc_now())
+            await session.commit()
+        for run_id in ended:
+            logger.warning("run_interrupted run_id=%s", run_id)
+
+    async def _keep_refreshed(self, run_id: str, finished: asyncio.Event) -> None:
+        """Refresh ``run_id`` until ``finished``, so no other worker takes it for dead."""
+
+        while True:
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=HEARTBEAT_SECONDS)
+                return
+            except TimeoutError:
+                pass
+            try:
+                async with self._session_factory() as session:
+                    await refresh_run(session, run_id, now=utc_now())
+                    await session.commit()
+            except SQLAlchemyError as exc:
+                logger.warning("run_refresh_failed run_id=%s error=%s", run_id, type(exc).__name__)
 
     async def _process_one_queued_run(self) -> bool:
         """Claim and process one queued run.
@@ -115,7 +148,13 @@ class InProcessWorker:
             )
             await session.commit()
 
-        await self._execute_run(claimed_run_id)
+        finished = asyncio.Event()
+        heartbeat = asyncio.create_task(self._keep_refreshed(claimed_run_id, finished))
+        try:
+            await self._execute_run(claimed_run_id)
+        finally:
+            finished.set()
+            await heartbeat
         return True
 
     async def _execute_run(self, run_id: str) -> None:
@@ -313,19 +352,23 @@ class InProcessWorker:
         """Mark the run cancelled if cancellation was requested.
 
         Safe to call repeatedly: a run that is already ``cancelled`` is left as is, so
-        no duplicate ``run.cancelled`` event is written.
+        no duplicate ``run.cancelled`` event is written. A run another worker ended as
+        interrupted (this host was suspended, say) keeps that result.
 
         Args:
             session: Active async DB session.
             run: Run model being processed.
 
         Returns:
-            True when the run is cancelled and processing must stop.
+            True when the run has ended and processing must stop.
         """
 
         if run.status == RunStatus.CANCELLED.value:
             return True
-        if not await self._is_cancel_requested(session, run.id):
+        cancel_requested = await self._is_cancel_requested(session, run.id)
+        if run.status in (RunStatus.CANCELLED.value, RunStatus.FAILED.value):
+            return True
+        if not cancel_requested:
             return False
         await self._mark_cancelled(session, run)
         return True
