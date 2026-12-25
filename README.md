@@ -288,7 +288,8 @@ Model names verified against official documentation on **2026-12-22 PT**:
 [Claude Opus 5.6, Sonnet 5.6, Haiku 5.5 and Fable 5.2](https://platform.claude.com/docs/en/models/overview),
 [Gemini 4 Carbon](https://aistudio.google.com/docs/models/gemini-4-carbon) and
 [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), and
-[Kimi K3.1 Pro](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing).
+[Kimi K3.1 Pro](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing);
+[Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium) on **2026-12-24 PT**.
 These are configurable choices, not live compatibility checks. The table shows the
 implemented adapters and their defaults. The application agenda uses none of them.
 
@@ -296,7 +297,7 @@ implemented adapters and their defaults. The application agenda uses none of the
 |---|---|---|---|
 | [OpenAI](https://developers.openai.com/api/docs/models) | `gpt` | `gpt-6-luna` | Chat Completions without tools; `reasoning_effort` from `OPENAI_REASONING_EFFORT` (`none`, so `temperature` is allowed); `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason, so they get `low` instead of `none` / `minimal` and no `temperature` |
 | [Anthropic](https://platform.claude.com/docs/en/models/overview) | `claude` | `claude-haiku-5-5` | Messages API; `output_config.effort` from `CLAUDE_EFFORT` (`low`); no sampling parameters. Only visible text counts; truncated or refused replies are discarded. |
-| [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-3.8-flash` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4 keeps Google's default output limit; no sampling parameters |
+| [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-3.8-flash` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4, including `gemini-helium`, keeps Google's default output limit; no sampling parameters |
 | [Moonshot Kimi](https://platform.kimi.ai/docs/api/models-overview.md) | `kimi` | `kimi-k3.1-pro` | OpenAI-compatible; `reasoning_effort: low`; `temperature` is fixed at 1.0 by K3 and never sent |
 
 <details>
@@ -314,11 +315,12 @@ implemented adapters and their defaults. The application agenda uses none of the
   [30-day retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
   unless your organization qualifies for zero data retention on that model.
 - Google: `gemini-3.5-flash-lite` (cheapest),
-  [`gemini-4-hydrogen`](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen)
-  (released 2026-11-12; Google's recommended upgrade from Gemini 3.8 Flash, at twice its
-  price until the 3.8 Flash introductory rate ends on 2026-12-31),
+  [`gemini-helium`](https://aistudio.google.com/docs/whats-new-gemini-helium)
+  (GA 2026-12-18; Google's general-purpose model and the successor of `gemini-4-hydrogen`
+  at the same price; twice the price of Gemini 3.8 Flash until that model's introductory
+  rate ends on 2026-12-31),
   [`gemini-4-neon`](https://aistudio.google.com/docs/whats-new-gemini-4-neon) (GA
-  2026-11-18; between Hydrogen and Carbon, with quality close to Carbon at a lower token
+  2026-11-18; between Helium and Carbon, with quality close to Carbon at a lower token
   cost per task; paid tier only),
   [`gemini-4-carbon`](https://aistudio.google.com/docs/models/gemini-4-carbon) (strongest
   reasoning; paid tier only; $4 / $20 per 1M tokens since its introductory price ended on
@@ -334,7 +336,7 @@ implemented adapters and their defaults. The application agenda uses none of the
   See the [model lifecycle table](CONFIGURATION.md#model-lifecycle-verified-2026-12-06).
 
 See each provider's page for pricing; [CONFIGURATION.md](CONFIGURATION.md#newest-models-verified-2026-12-06)
-lists the limits, prices and request shape of the models added on 2026-11-19.
+lists the limits, prices and request shape of the models added since 2026-11-19.
 
 </details>
 

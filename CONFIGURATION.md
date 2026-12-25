@@ -22,7 +22,7 @@ copy or edit `.env.example` for the demo.
 | `LLM_PROVIDER` | `gemini` | Active LLM provider: `gemini`, `kimi`, `claude`, `gpt` |
 | `LLM_TIMEOUT_SECONDS` | `12.0` | LLM API timeout in seconds |
 | `GEMINI_API_KEY` | _empty_ | Gemini API key |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) keep Google's default output limit. `gemini-4-argon` is deprecated but still accepted: from 2026-12-15 Google serves it with `gemini-4-carbon` ([model lifecycle](#model-lifecycle-verified-2026-12-06)) |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) keep Google's default output limit. `gemini-4-argon` is deprecated but still accepted: from 2026-12-15 Google serves it with `gemini-4-carbon` ([model lifecycle](#model-lifecycle-verified-2026-12-06)) |
 | `KIMI_API_KEY` | _empty_ | Kimi (Moonshot) API key |
 | `KIMI_MODEL` | `kimi-k3.1-pro` | Kimi model; K3 models get `reasoning_effort: low` |
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi base URL (`https://api.moonshot.cn/v1` for mainland-China accounts) |
@@ -67,7 +67,7 @@ LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.8-flash
-# GEMINI_MODEL=gemini-4-hydrogen   # Google's recommended upgrade; 2x the price through 2026-12-31
+# GEMINI_MODEL=gemini-helium       # newer general-purpose model; 2x the price through 2026-12-31, then equal
 # GEMINI_MODEL=gemini-4-neon       # near-Carbon quality at a lower cost per task; paid tier only
 # GEMINI_MODEL=gemini-4-carbon     # strongest reasoning; paid tier only; replaces the deprecated gemini-4-argon
 ```
@@ -114,19 +114,21 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 
 ## Newest models (verified 2026-12-06)
 
-Released after the 2026-11-12 line-up; none of them is a default, and all three are
-still current on 2026-12-06. Values from the
+Released after the 2026-11-12 line-up; none of them is a default. The GPT-6.3 Astra and
+Gemini Helium rows were added later and carry their own verification date. Values from the
 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 and [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) model
 pages, OpenAI's [GPT-6.2 migration guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.2-astra),
-and Google's [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon) and
-[pricing](https://aistudio.google.com/docs/pricing#gemini-4-neon) pages.
+and Google's [Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium),
+[Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-neon) and
+[pricing](https://aistudio.google.com/docs/pricing#gemini-helium) pages.
 
 | Model (release) | Setting | Context / max output | Standard price per 1M tokens | Request shape here |
 |---|---|---|---|---|
 | GPT-6.2 Sol (2026-11-17) | `OPENAI_MODEL=gpt-6.2-sol` | 1,050,000 (922,000 input) / 128,000 | $2 input, $0.10 cached input, $2.50 cache writes, $10 output | `reasoning_effort: low` for `none` / `minimal`, no `temperature`; supersedes `gpt-6.1-sol` at the same price |
 | GPT-6.3 Astra (verified 2026-12-13) | `OPENAI_MODEL=gpt-6.3-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Current OpenAI flagship with persistent reasoning on Responses API; supersedes `gpt-6.2-astra` and `gpt-6-astra` |
 | GPT-6.2 Astra (2026-11-17) | `OPENAI_MODEL=gpt-6.2-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Superseded by `gpt-6.3-astra`; still served and accepted |
+| Gemini Helium (GA 2026-12-18, verified 2026-12-24) | `GEMINI_MODEL=gemini-helium` | 1,048,576 shared by input, thinking and output / 65,536 per synchronous request | $1.50 input, $7.50 output (including thinking), $0.075 implicit caching | `thinkingLevel: LOW` (Helium defaults to `high`), Google's default output limit, no sampling parameters; succeeds `gemini-4-hydrogen` at the same price |
 | Gemini 4 Neon (GA 2026-11-18) | `GEMINI_MODEL=gemini-4-neon` | 1,048,576 shared by input, thinking and output / 65,536 per synchronous request | $3 input, $15 output (including thinking), $0.15 implicit caching | `thinkingLevel: LOW` (Neon defaults to `high`), Google's default output limit, no sampling parameters |
 
 - GPT-6.2 requests with more than 272K input tokens pay twice the input and cache rates
@@ -134,7 +136,14 @@ and Google's [Gemini 4 Neon](https://aistudio.google.com/docs/models/gemini-4-ne
   tokens. Batch costs 50% of Standard; GPT-6.2 does not support Flex processing.
 - GPT-6.2 supports Chat Completions, but tool calling requires the Responses API.
   Enrichment sends no tools, so it keeps using Chat Completions.
-- Gemini 4 Neon sits between Gemini 4 Hydrogen and Gemini 4 Carbon and is paid tier only:
+- Gemini Helium works with free-tier and paid-tier keys. Google documents it as a Gemini 4
+  model although its id has no version number, so enrichment sends it the Gemini 4 request.
+  It also accepts `minimal` thinking; enrichment uses `LOW`, the lowest level that every
+  current Gemini text model accepts. `gemini-4-hydrogen` still works and has no announced
+  shutdown date.
+- `gemini-3.8-flash` stays the default: through 2026-12-31 it costs $0.75 input and $3.75
+  output per 1M tokens, half of Helium. From 2027-01-01 both cost $1.50 and $7.50.
+- Gemini 4 Neon sits between Gemini Helium and Gemini 4 Carbon and is paid tier only:
   with a free-tier key, the request fails and enrichment falls back to deterministic-only
   output. Batch and Flex cost $1.50 / $7.50 per 1M tokens, Priority $5.40 / $27.
 
