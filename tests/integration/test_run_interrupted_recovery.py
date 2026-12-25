@@ -10,23 +10,27 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from autoapply_agent.adapters.base import JobCandidate
+from autoapply_agent.adapters.base import JobCandidate, SourceAdapterError
 from autoapply_agent.adapters.jsonld import JsonLdAdapter
 from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.base import Base
-from autoapply_agent.db.models import Run, RunSchedule, RunStatus
+from autoapply_agent.db.models import Job, Run, RunSchedule, RunStatus
 from autoapply_agent.db.session import create_engine, create_session_factory
 from autoapply_agent.main import create_app
 from autoapply_agent.services import worker as worker_module
+from autoapply_agent.services.llm_enrichment import LLMEnrichmentService
 from autoapply_agent.services.runs import INTERRUPTED_AFTER, end_interrupted_runs
+from autoapply_agent.services.worker import InProcessWorker
 
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
@@ -132,34 +136,35 @@ async def _end_as_another_worker(database_url: str, *, refresh_wait: float) -> l
     return ended
 
 
-@pytest.mark.parametrize(
-    ("heartbeat_seconds", "status", "last_event", "stored_jobs"),
-    [
-        pytest.param(0.02, "completed", "run.completed", 1, id="refreshed-run-goes-on"),
-        pytest.param(60.0, "failed", "run.failed", 0, id="ended-run-stays-ended"),
-    ],
-)
-def test_second_worker_only_ends_a_run_that_is_not_refreshed(
-    sqlite_database_url: str,
-    monkeypatch: MonkeyPatch,
-    heartbeat_seconds: float,
-    status: str,
-    last_event: str,
-    stored_jobs: int,
+def _run_with_one_job(
+    database_url: str, *, enrichment: bool = False
+) -> tuple[dict[str, Any], list[str], list[dict[str, Any]]]:
+    """Process one run of one patched source; return the run, its event types and jobs."""
+
+    settings = _settings(database_url).model_copy(update={"llm_enable_enrichment": enrichment})
+    source = {"name": "slow", "source_type": "jsonld", "base_url": "https://example.com/jobs"}
+    with TestClient(create_app(settings)) as client:
+        client.post("/source-configs", json=source)
+        run_id = client.post("/runs", json={}).json()["id"]
+        _wait_until_finished(client, run_id)
+    # Leaving the client waits for the worker, so nothing can change after this point.
+    with TestClient(create_app(_settings(database_url))) as client:
+        run = client.get(f"/runs/{run_id}").json()
+        events = [event["event_type"] for event in client.get(f"/runs/{run_id}/events").json()]
+        jobs = client.get("/jobs", params={"run_id": run_id}).json()
+    return run, events, jobs
+
+
+def _patch_fetch(
+    monkeypatch: MonkeyPatch, before_answer: Callable[[], Awaitable[None]], *, jobs: int = 1
 ) -> None:
-    """A slow fetch is safe while its worker refreshes the run.
+    """Make the source answer with one job (or none) after ``before_answer``."""
 
-    If the worker was suspended and another one ended the run, it must stop instead of
-    storing jobs and turning ``failed`` into ``completed``.
-    """
-
-    ended: list[str] = []
-
-    async def fetch_while_another_worker_checks(
+    async def fetch_jobs(
         self: JsonLdAdapter, base_url: str, timeout_seconds: float, max_jobs: int
     ) -> list[JobCandidate]:
         del self, timeout_seconds, max_jobs
-        ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0.5))
+        await before_answer()
         return [
             JobCandidate(
                 external_id="1",
@@ -169,23 +174,102 @@ def test_second_worker_only_ends_a_run_that_is_not_refreshed(
                 url=f"{base_url}/1",
                 raw=None,
             )
-        ]
+        ][:jobs]
 
-    monkeypatch.setattr(worker_module, "HEARTBEAT_SECONDS", heartbeat_seconds)
-    monkeypatch.setattr(JsonLdAdapter, "fetch_jobs", fetch_while_another_worker_checks)
-    source = {"name": "slow", "source_type": "jsonld", "base_url": "https://example.com/jobs"}
+    monkeypatch.setattr(JsonLdAdapter, "fetch_jobs", fetch_jobs)
 
-    with TestClient(create_app(_settings(sqlite_database_url))) as client:
-        client.post("/source-configs", json=source)
-        run_id = client.post("/runs", json={}).json()["id"]
-        _wait_until_finished(client, run_id)
-    # Leaving the client waits for the worker, so nothing can change after this point.
-    with TestClient(create_app(_settings(sqlite_database_url))) as client:
-        run = client.get(f"/runs/{run_id}").json()
-        events = [event["event_type"] for event in client.get(f"/runs/{run_id}/events").json()]
-        jobs = client.get("/jobs", params={"run_id": run_id}).json()
 
-    assert ended == ([run_id] if status == "failed" else [])
-    assert run["status"] == status, events
-    assert events[-1] == last_event
-    assert len(jobs) == stored_jobs
+def test_slow_run_is_safe_while_its_worker_refreshes_it(
+    sqlite_database_url: str, monkeypatch: MonkeyPatch
+) -> None:
+    """Another worker leaves it alone, also after a refresh that could not connect."""
+
+    ended: list[str] = []
+    refresh_run = worker_module.refresh_run
+    failures = [ConnectionRefusedError("database is restarting")]
+
+    async def refresh_after_one_failure(*args: Any, **kwargs: Any) -> bool:
+        if failures:
+            raise failures.pop()
+        return await refresh_run(*args, **kwargs)
+
+    async def another_worker_checks() -> None:
+        ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0.5))
+
+    monkeypatch.setattr(worker_module, "HEARTBEAT_SECONDS", 0.02)
+    monkeypatch.setattr(worker_module, "refresh_run", refresh_after_one_failure)
+    _patch_fetch(monkeypatch, another_worker_checks)
+
+    run, events, jobs = _run_with_one_job(sqlite_database_url)
+
+    assert (failures, ended) == ([], [])
+    assert (run["status"], events[-1], len(jobs)) == ("completed", "run.completed", 1)
+
+
+@pytest.mark.parametrize(
+    "moment",
+    ["fetch", "empty-fetch", "source-error", "worker-error", "enrichment", "completion"],
+)
+def test_worker_leaves_a_run_that_another_one_ended(
+    sqlite_database_url: str, monkeypatch: MonkeyPatch, moment: str
+) -> None:
+    """A suspended worker that wakes up must not add jobs or change the recorded end."""
+
+    ended: list[str] = []
+
+    async def end_elsewhere() -> None:
+        ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0))
+
+    async def during_fetch() -> None:
+        if moment not in ("enrichment", "completion"):
+            await end_elsewhere()
+        if moment == "source-error":
+            raise SourceAdapterError("timeout while suspended")
+        if moment == "worker-error":
+            raise RuntimeError("connection lost while suspended")
+
+    async def enrich_job_decision(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        await end_elsewhere()
+
+    cancel_if_requested = InProcessWorker._cancel_if_requested
+
+    async def end_after_the_last_check(
+        self: InProcessWorker, session: AsyncSession, run: Run
+    ) -> bool:
+        stop = await cancel_if_requested(self, session, run)
+        stored = await session.scalar(select(Job.id).where(Job.run_id == run.id))
+        if stored is not None and not ended:
+            await end_elsewhere()
+        return stop
+
+    _patch_fetch(monkeypatch, during_fetch, jobs=0 if moment == "empty-fetch" else 1)
+    monkeypatch.setattr(LLMEnrichmentService, "enrich_job_decision", enrich_job_decision)
+    if moment == "completion":
+        monkeypatch.setattr(InProcessWorker, "_cancel_if_requested", end_after_the_last_check)
+
+    run, events, jobs = _run_with_one_job(sqlite_database_url, enrichment=moment == "enrichment")
+
+    assert ended == [run["id"]]
+    assert run["status"] == "failed", events
+    assert run["error_message"].startswith("Run interrupted")
+    assert events[-1] == "run.failed"
+    assert events.count("run.failed") == 1
+    assert len(jobs) == (1 if moment == "completion" else 0)
+
+
+def test_cancelling_does_not_make_a_dead_worker_look_alive(sqlite_database_url: str) -> None:
+    asyncio.run(_leave_interrupted_run(sqlite_database_url, cancel_requested=False))
+    settings = _settings(sqlite_database_url).model_copy(update={"enable_worker": False})
+
+    async def check() -> list[str]:
+        engine = create_engine(sqlite_database_url)
+        async with create_session_factory(engine)() as session:
+            ended = await end_interrupted_runs(session, now=utc_now())
+        await engine.dispose()
+        return ended
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post(f"/runs/{RUN_ID}/cancel").json()["status"] == "cancel_requested"
+
+    assert asyncio.run(check()) == [RUN_ID]

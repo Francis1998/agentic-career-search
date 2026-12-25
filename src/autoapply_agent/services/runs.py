@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Run, RunStatus
@@ -22,7 +22,8 @@ HEARTBEAT_SECONDS = 15.0
 """How often a worker refreshes the run it is processing."""
 INTERRUPTED_AFTER = timedelta(minutes=2)
 """Eight missed refreshes: room for a locked database and clock skew between hosts."""
-_PROCESSING_STATUSES = (RunStatus.RUNNING.value, RunStatus.CANCEL_REQUESTED.value)
+PROCESSING_STATUSES = (RunStatus.RUNNING.value, RunStatus.CANCEL_REQUESTED.value)
+"""Statuses of a run a worker has claimed and not ended yet."""
 
 
 async def enqueue_run(
@@ -59,15 +60,56 @@ async def enqueue_run(
     return run
 
 
-async def refresh_run(session: AsyncSession, run_id: str, *, now: datetime) -> None:
-    """Record that a worker is still processing ``run_id`` (the caller commits)."""
+async def refresh_run(session: AsyncSession, run_id: str, *, now: datetime) -> bool:
+    """Record that a worker is still processing ``run_id`` (the caller commits).
 
-    await session.execute(
+    Returns:
+        False when the run has ended, so its worker must not write anything else.
+    """
+
+    refreshed = await session.scalar(
         update(Run)
-        .where(Run.id == run_id, Run.status.in_(_PROCESSING_STATUSES))
+        .where(Run.id == run_id, Run.status.in_(PROCESSING_STATUSES))
         .values(updated_at=now)
+        .returning(Run.id)
         .execution_options(synchronize_session=False)
     )
+    return refreshed is not None
+
+
+async def finish_run(
+    session: AsyncSession,
+    run_id: str,
+    status: RunStatus,
+    *conditions: ColumnElement[bool],
+    now: datetime,
+    error_message: str | None = None,
+) -> bool:
+    """Move a claimed run to its final ``status`` unless it has already ended.
+
+    The caller records the final event only on success, in the same transaction, so a
+    run that two workers try to end keeps one result and one final event.
+
+    Args:
+        session: Active async DB session; the caller commits.
+        run_id: Run identifier.
+        status: ``completed``, ``cancelled`` or ``failed``.
+        *conditions: Further conditions the run must still meet.
+        now: Current time.
+        error_message: Why the run failed.
+
+    Returns:
+        Whether this call ended the run.
+    """
+
+    finished = await session.scalar(
+        update(Run)
+        .where(Run.id == run_id, Run.status.in_(PROCESSING_STATUSES), *conditions)
+        .values(status=status.value, error_message=error_message, finished_at=now, updated_at=now)
+        .returning(Run.id)
+        .execution_options(synchronize_session=False)
+    )
+    return finished is not None
 
 
 async def end_interrupted_runs(session: AsyncSession, *, now: datetime) -> list[str]:
@@ -85,10 +127,10 @@ async def end_interrupted_runs(session: AsyncSession, *, now: datetime) -> list[
         Ids of the runs ended here (not those another worker ended or refreshed first).
     """
 
-    interrupted = (Run.status.in_(_PROCESSING_STATUSES), Run.updated_at < now - INTERRUPTED_AFTER)
+    not_refreshed = Run.updated_at < now - INTERRUPTED_AFTER
     stale = await session.execute(
         select(Run.id, Run.cancel_requested, Run.updated_at)
-        .where(*interrupted)
+        .where(Run.status.in_(PROCESSING_STATUSES), not_refreshed)
         .order_by(Run.created_at)
     )
     ended: list[str] = []
@@ -99,19 +141,10 @@ async def end_interrupted_runs(session: AsyncSession, *, now: datetime) -> list[
         else:
             status, event_type = RunStatus.FAILED, "run.failed"
             message = "Run interrupted: its worker stopped before the run finished"
-        claimed = await session.scalar(
-            update(Run)
-            .where(Run.id == run_id, *interrupted)
-            .values(
-                status=status.value,
-                error_message=None if cancel_requested else message,
-                finished_at=now,
-                updated_at=now,
-            )
-            .returning(Run.id)
-            .execution_options(synchronize_session=False)
-        )
-        if claimed is None:
+        error_message = None if cancel_requested else message
+        if not await finish_run(
+            session, run_id, status, not_refreshed, now=now, error_message=error_message
+        ):
             continue
         payload: dict[str, object] = {
             "reason": "worker_stopped",

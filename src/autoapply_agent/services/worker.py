@@ -18,10 +18,20 @@ from autoapply_agent.services.compensation import compensation_columns
 from autoapply_agent.services.events import append_run_event
 from autoapply_agent.services.llm_enrichment import LLMEnrichmentResult, LLMEnrichmentService
 from autoapply_agent.services.planning import DeterministicPlanningService
-from autoapply_agent.services.runs import HEARTBEAT_SECONDS, end_interrupted_runs, refresh_run
+from autoapply_agent.services.runs import (
+    HEARTBEAT_SECONDS,
+    PROCESSING_STATUSES,
+    end_interrupted_runs,
+    finish_run,
+    refresh_run,
+)
 from autoapply_agent.services.scoring import DeterministicScoringService
 
 logger = logging.getLogger(__name__)
+
+
+class _RunEndedElsewhereError(Exception):
+    """Another worker ended the run as interrupted; this one must write nothing more."""
 
 
 class InProcessWorker:
@@ -125,7 +135,7 @@ class InProcessWorker:
                 async with self._session_factory() as session:
                     await refresh_run(session, run_id, now=utc_now())
                     await session.commit()
-            except SQLAlchemyError as exc:
+            except (SQLAlchemyError, OSError) as exc:  # some drivers raise a bare OSError
                 logger.warning("run_refresh_failed run_id=%s error=%s", run_id, type(exc).__name__)
 
     async def _process_one_queued_run(self) -> bool:
@@ -174,15 +184,13 @@ class InProcessWorker:
                     return
 
                 if not sources:
-                    run.status = RunStatus.COMPLETED.value
-                    run.finished_at = utc_now()
-                    await append_run_event(
+                    await self._finish(
                         session,
                         run.id,
+                        RunStatus.COMPLETED,
                         "run.no_sources",
                         "No matching enabled source configuration found",
                     )
-                    await session.commit()
                     return
 
                 seen_urls: set[str] = set()
@@ -194,21 +202,50 @@ class InProcessWorker:
                     if await self._cancel_if_requested(session, run):
                         return
 
-                run.status = RunStatus.COMPLETED.value
-                run.finished_at = utc_now()
-                await append_run_event(
-                    session, run.id, "run.completed", "Run completed successfully"
+                await self._finish(
+                    session,
+                    run.id,
+                    RunStatus.COMPLETED,
+                    "run.completed",
+                    "Run completed successfully",
                 )
-                await session.commit()
+        except _RunEndedElsewhereError:
+            # Leaving the session above rolled back what this worker had not committed.
+            logger.warning("run_ended_elsewhere run_id=%s", run_id)
         except Exception as exc:
             logger.exception("run execution failed", extra={"run_id": run_id})
             async with self._session_factory() as session:
-                run = await self._load_run_or_raise(session, run_id)
-                run.status = RunStatus.FAILED.value
-                run.error_message = str(exc)
-                run.finished_at = utc_now()
-                await append_run_event(session, run.id, "run.failed", f"Run failed: {exc!s}")
-                await session.commit()
+                if await finish_run(
+                    session, run_id, RunStatus.FAILED, now=utc_now(), error_message=str(exc)
+                ):
+                    await append_run_event(session, run_id, "run.failed", f"Run failed: {exc!s}")
+                    await session.commit()
+
+    @staticmethod
+    async def _confirm_active(session: AsyncSession, run_id: str) -> None:
+        """Refresh the run right before writing its jobs or events.
+
+        Raises:
+            _RunEndedElsewhereError: If the run has already ended.
+        """
+
+        if not await refresh_run(session, run_id, now=utc_now()):
+            raise _RunEndedElsewhereError
+
+    @staticmethod
+    async def _finish(
+        session: AsyncSession, run_id: str, status: RunStatus, event_type: str, message: str
+    ) -> None:
+        """End the run, record its final event and commit.
+
+        Raises:
+            _RunEndedElsewhereError: If the run has already ended.
+        """
+
+        if not await finish_run(session, run_id, status, now=utc_now()):
+            raise _RunEndedElsewhereError
+        await append_run_event(session, run_id, event_type, message)
+        await session.commit()
 
     async def _process_source(
         self,
@@ -258,6 +295,7 @@ class InProcessWorker:
                 max_jobs=self._max_jobs_per_source,
             )
         except SourceAdapterError as exc:
+            await self._confirm_active(session, run.id)
             await append_run_event(
                 session,
                 run.id,
@@ -291,9 +329,10 @@ class InProcessWorker:
             # Pay is informational: it is stored for filters and exports, never scored.
             if job_candidate.compensation is not None:
                 raw["compensation"] = job_candidate.compensation.to_payload()
-            # Insert the job before its events: on SQLite the INSERT takes the write lock
-            # first, so the event sequence read next counts events the API (a cancel)
-            # committed while the provider call was in flight.
+            # Refresh the run before the job and its events: on SQLite the UPDATE takes the
+            # write lock first, so the event sequence read next counts events the API (a
+            # cancel) committed while the provider call was in flight.
+            await self._confirm_active(session, run.id)
             session.add(
                 Job(
                     run_id=run.id,
@@ -339,6 +378,7 @@ class InProcessWorker:
             seen_urls.add(job_candidate.url)
             inserted_count += 1
 
+        await self._confirm_active(session, run.id)
         await append_run_event(
             session,
             run.id,
@@ -351,9 +391,8 @@ class InProcessWorker:
     async def _cancel_if_requested(self, session: AsyncSession, run: Run) -> bool:
         """Mark the run cancelled if cancellation was requested.
 
-        Safe to call repeatedly: a run that is already ``cancelled`` is left as is, so
-        no duplicate ``run.cancelled`` event is written. A run another worker ended as
-        interrupted (this host was suspended, say) keeps that result.
+        Safe to call repeatedly: a run that has already ended, here or by another worker,
+        is left as is, so no duplicate final event is written.
 
         Args:
             session: Active async DB session.
@@ -363,10 +402,8 @@ class InProcessWorker:
             True when the run has ended and processing must stop.
         """
 
-        if run.status == RunStatus.CANCELLED.value:
-            return True
         cancel_requested = await self._is_cancel_requested(session, run.id)
-        if run.status in (RunStatus.CANCELLED.value, RunStatus.FAILED.value):
+        if run.status not in PROCESSING_STATUSES:
             return True
         if not cancel_requested:
             return False
@@ -381,11 +418,9 @@ class InProcessWorker:
             run: Run model to update.
         """
 
-        run.status = RunStatus.CANCELLED.value
-        run.finished_at = utc_now()
-        run.cancel_requested = True
-        await append_run_event(session, run.id, "run.cancelled", "Run cancelled by request")
-        await session.commit()
+        await self._finish(
+            session, run.id, RunStatus.CANCELLED, "run.cancelled", "Run cancelled by request"
+        )
 
     async def _resolve_sources(self, session: AsyncSession, run: Run) -> list[SourceConfig]:
         """Resolve enabled source configs for a run.
