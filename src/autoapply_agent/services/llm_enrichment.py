@@ -15,6 +15,8 @@ from autoapply_agent.core.config import Settings
 # limit, so the cap leaves room for low-effort reasoning plus a 1-2 sentence reply.
 _MAX_OUTPUT_TOKENS = 1024
 _GEMINI_GENERATION = re.compile(r"^gemini-(\d+)")
+# Google documents Gemini Helium as a Gemini 4 model, but its id has no number.
+_GEMINI_HELIUM = re.compile(r"^gemini-helium(?:-|$)")
 # OpenAI models that cannot turn reasoning off: the API rejects reasoning_effort
 # "none", and OpenAI's GPT-6.2/6.3 migration guides say to send "low" instead of "none"
 # or "minimal". Gateway ids such as "openai/gpt-6.3-astra" match too.
@@ -26,12 +28,14 @@ def _gemini_generation(model: str) -> int:
     """Return the major Gemini generation of a model id.
 
     Args:
-        model: Gemini model id, such as ``gemini-3.8-flash`` or ``gemini-4-hydrogen``.
+        model: Gemini model id, such as ``gemini-3.8-flash`` or ``gemini-helium``.
 
     Returns:
-        The generation number, or 0 for ids without one (``gemini-flash-latest``).
+        The generation number, or 0 when the id does not tell (``gemini-flash-latest``).
     """
 
+    if _GEMINI_HELIUM.match(model):
+        return 4
     match = _GEMINI_GENERATION.match(model)
     return int(match.group(1)) if match else 0
 
