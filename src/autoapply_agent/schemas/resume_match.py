@@ -1,4 +1,4 @@
-"""Pydantic schemas for ``POST /jobs/match`` (resume-to-job match)."""
+"""Pydantic schemas for ``POST /jobs/match`` and the resume body it shares."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from autoapply_agent.services.compensation import normalize_currency
 from autoapply_agent.services.resume_match import MAX_RESUME_CHARS
 
 
-class ResumeMatchRequest(BaseModel):
-    """JSON body of ``POST /jobs/match``: resume text plus the ``GET /jobs`` filters."""
+class ResumeJobFilters(BaseModel):
+    """Resume text plus the ``GET /jobs`` filters: the body of every resume endpoint."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -87,21 +87,8 @@ class ResumeMatchRequest(BaseModel):
     )
     dedupe: bool = Field(
         default=True,
-        description="Rank each posting once: collapse re-captures of one URL and "
+        description="Use each posting once: collapse re-captures of one URL and "
         "cross-board mirrors (first capture wins). Unlike GET /jobs, on by default.",
-    )
-    sort: Literal["match", "blend"] = Field(
-        default="match",
-        description="match: highest match score first (ties: more matched skills, higher "
-        "score, newer); blend: 0.7 * match score + 0.3 * deterministic score.",
-    )
-    limit: int = Field(default=20, ge=1, le=500, description="Number of top jobs returned.")
-    min_match: float | None = Field(
-        default=None, ge=0.0, le=1.0, description="Drop jobs whose match score is lower."
-    )
-    include_extra_skills: bool = Field(
-        default=False,
-        description="Also list, per job, the resume skills the posting does not mention.",
     )
 
     @field_validator("salary_currency")
@@ -124,6 +111,24 @@ class ResumeMatchRequest(BaseModel):
         if not value.strip():
             raise PydanticCustomError("resume_blank", "resume_text must contain text")
         return value
+
+
+class ResumeMatchRequest(ResumeJobFilters):
+    """JSON body of ``POST /jobs/match``."""
+
+    sort: Literal["match", "blend"] = Field(
+        default="match",
+        description="match: highest match score first (ties: more matched skills, higher "
+        "score, newer); blend: 0.7 * match score + 0.3 * deterministic score.",
+    )
+    limit: int = Field(default=20, ge=1, le=500, description="Number of top jobs returned.")
+    min_match: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Drop jobs whose match score is lower."
+    )
+    include_extra_skills: bool = Field(
+        default=False,
+        description="Also list, per job, the resume skills the posting does not mention.",
+    )
 
 
 class JobMatchRead(JobRead):
