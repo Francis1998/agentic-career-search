@@ -318,7 +318,7 @@ async def search_feed(
     # The renderer uses the posting URL only to derive the entry id.
     entries = [
         (job, PostingIdentity(url=f"urn:seen-key:{match.seen_key}", first_seen=match.first_seen))
-        for job, match in await load_matches(session, matches.matching[:limit])
+        for job, match in await load_matches(session, search, matches.matching[:limit], now=now)
     ]
     canonical_url = str(request.url.replace(query="", fragment=""))
 

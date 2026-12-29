@@ -12,7 +12,7 @@ company and location in this search.** When the app cannot tell, it shows the jo
 
 Nothing here applies to a job or sends a message.
 
-![A saved search shows two new jobs, one after the first is acknowledged, none after a repeat run, and one when a back-dated job arrives](../../assets/demo/saved-searches.gif)
+![A saved search shows three new jobs, two after the first is acknowledged, none after a repeat run, and one when a back-dated job arrives](../../assets/demo/saved-searches.gif)
 
 ## Try it without a server
 
@@ -44,8 +44,8 @@ curl -sS localhost:8000/saved-searches -H 'content-type: application/json' \
   "name": "Remote Python",
   "filters": {"q": "python", "remote": true},
   "jobs_url": "/jobs?q=python&remote=true&dedupe=true",
-  "match_count": 2,
-  "new_count": 2,
+  "match_count": 3,
+  "new_count": 3,
   "last_seen_at": null,
   "created_at": "2026-12-25T07:14:11.814636Z",
   "updated_at": "2026-12-25T07:14:11.814636Z"
@@ -69,7 +69,7 @@ jq '{seen_keys}' page.json \
 ```json
 {
   "saved_search_id": 1,
-  "acknowledged": 2,
+  "acknowledged": 3,
   "already_acknowledged": 0,
   "not_matching": [],
   "last_seen_at": "2026-12-25T07:14:11.846146Z"
@@ -85,9 +85,16 @@ list, acknowledge the list and ask again: the next jobs move up.
 ## What counts as new
 
 Each discovery run stores its own copy (a **capture**) of every job it finds, so one job usually
-has many captures. The app compares them by title, company and location, ignoring case,
-punctuation, spacing and suffixes such as "Inc". Captures that agree in all three are one job.
-The `seen_key` is a digest (a fixed-length fingerprint) of these three values.
+has many captures. The app compares them by title, company and location. Only upper and lower
+case, spacing and Unicode variants of the same character are ignored. Captures that agree in all
+three are one job.
+
+The URL must be the same too when these three are not enough: one of them is missing, or the
+company is only a web address. The second case is common, because most job boards the app reads
+do not name the employer, and it stores the address of the board (such as `jobs.ashbyhq.com`)
+instead.
+
+The `seen_key` is a digest (a fixed-length fingerprint) of these values.
 
 A job is **new for a saved search** when it matches the filters and its key has not been
 acknowledged for that search. Each saved search keeps its own acknowledgements.
@@ -95,9 +102,10 @@ acknowledged for that search. Each saved search keeps its own acknowledgements.
 | What happens | Result |
 |---|---|
 | A later run captures the same job again, or its score or pay changes | Stays seen. |
-| Two boards list the same job, or it is posted again under another URL | One job; stays seen. The app cannot tell a re-post from a second opening with the same title, company and location. |
+| Two boards list the same job, or it is posted again under another URL | One job if both name the employer in the same way; it stays seen. The app cannot tell a re-post from a second opening with the same title, company and location. Otherwise two jobs: "Acme" and "Acme, Inc." are listed separately, and so is every new URL of a board that does not name the employer. |
 | The title, company or location changes, even under the same URL | New: you have not seen this version. If you had not acknowledged the old version, both are listed. |
-| The title, company or location is missing | The URL must be the same too. Two jobs called "Engineer" at an unknown company are two jobs. |
+| Two employers on one shared board have a job with the same title and location | Two jobs, because their URLs differ. |
+| Two titles differ only in a symbol, such as `C++` and `C#` | Two jobs. |
 | A job did not match before and matches now, for example because a new capture states its pay | New, even when it was first captured long ago. |
 | A job is stored late, or with a date in the past | New. |
 | You edit the filters | Acknowledged jobs stay acknowledged. Older jobs that only match the new filters are new, because this search never showed them. |
@@ -105,8 +113,10 @@ acknowledged for that search. Each saved search keeps its own acknowledgements.
 | A job row is deleted from the database | It leaves the list, unless another capture of the same job is left. If it is captured again, it stays seen if you had acknowledged it. |
 | `hours_old` is set and the job gets older than that | It no longer matches, so it leaves the list even if you never saw it. Leave `hours_old` out if you do not look every day. |
 
-`GET /jobs?dedupe=true` groups a little more: it also joins captures that share only a URL. So
-`match_count` can be higher than the number of jobs that request returns.
+`GET /jobs?dedupe=true` groups more: it ignores punctuation and suffixes such as "Inc", and it
+joins captures that share only a URL. That suits a list you can read again, but here it could
+hide a job. So `match_count` can be higher than the number of jobs that request returns, and a
+job can be listed twice.
 
 ### Why the key, and not a position or a job id
 

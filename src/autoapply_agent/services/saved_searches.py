@@ -21,11 +21,15 @@ shown again.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncIterator, Collection, Sequence
+import json
+import re
+import unicodedata
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import DateTime, case, delete, func, insert, literal, select, update
+from sqlalchemy import DateTime, case, delete, func, literal, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Job, SavedSearch, SavedSearchSeen
@@ -33,10 +37,11 @@ from autoapply_agent.services.job_search import (
     JobSearchFilters,
     as_utc,
     build_conditions,
-    load_jobs_in_order,
-    posting_key,
     resolve_filters,
 )
+
+# "Booking.com" fits too: its jobs are then told apart by URL, which is the safe side.
+_HOST = re.compile(r"\S+\.\S+")
 
 MAX_SAVED_SEARCHES = 100
 _CREATE_LOCK_ID = 0x5361_7665  # PostgreSQL advisory lock of this app's saved searches.
@@ -55,15 +60,25 @@ class SavedSearchLimitError(Exception):
     """The installation already keeps :data:`MAX_SAVED_SEARCHES` saved searches."""
 
 
+def _plain(text: str | None) -> str:
+    """Ignore case, spacing and Unicode compatibility forms, and nothing else."""
+
+    folded = unicodedata.normalize("NFKC", text or "").casefold()
+    return " ".join(unicodedata.normalize("NFKC", folded).split())
+
+
 def seen_key(*, title: str, company: str | None, location: str | None, url: str) -> str:
-    """Identify what the user is shown: the job's normalized title, company and location.
+    """Identify what the user is shown: the job's title, company and location.
 
-    :func:`~autoapply_agent.services.job_search.posting_key` ignores case, punctuation and
-    legal suffixes, so later captures and copies on other boards have the same key. If the
-    title, company or location is missing, the rest is too little to recognize a job by, and
-    the URL becomes part of the key.
+    Stricter than :func:`~autoapply_agent.services.job_search.posting_key`: symbols, flags and
+    legal suffixes count, because a job shown twice is better than a job that stays hidden
+    (``C++`` and ``C#``, "Co-op Bank" and "OP Bank").
 
-    Keys are stored, so a change to the normalization shows every acknowledged job once more.
+    The URL is part of the key when the other three are too little to recognize a job by: one
+    is missing, or the company is only a web host. Most adapters store the host of the board,
+    so all employers on ``jobs.ashbyhq.com`` have the same "company".
+
+    Keys are stored, so a change to the rules shows every acknowledged job once more.
 
     Args:
         title: Job title.
@@ -75,10 +90,10 @@ def seen_key(*, title: str, company: str | None, location: str | None, url: str)
         :data:`SEEN_KEY_CHARS` lowercase hexadecimal characters.
     """
 
-    identity = posting_key(title, company, location)
-    if not all(identity.split("|")):
-        identity = f"{identity}|{url.strip()}"
-    return hashlib.sha256(identity.encode()).hexdigest()[:SEEN_KEY_CHARS]
+    identity = [_plain(title), _plain(company), _plain(location)]
+    if not all(identity) or identity[1] == "unknown" or _HOST.fullmatch(identity[1]):
+        identity.append(url.strip())
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:SEEN_KEY_CHARS]
 
 
 @dataclass(slots=True, frozen=True)
@@ -339,20 +354,27 @@ async def find_matches(
     return matches
 
 
-async def load_matches(session: AsyncSession, matches: Sequence[Match]) -> list[tuple[Job, Match]]:
+async def load_matches(
+    session: AsyncSession, search: SavedSearch, matches: Sequence[Match], *, now: datetime
+) -> list[tuple[Job, Match]]:
     """Load the job of each match, in the same order.
 
-    A row that was replaced since the matches were found (SQLite reuses ids) is left out until
-    the next read: with the old key, acknowledging it would hide a job that was not shown.
+    A row that was edited or replaced since the matches were found (SQLite reuses ids) is left
+    out until the next read if it does not match any more or has another key. With the old key,
+    acknowledging it would hide a job that was not shown.
     """
 
-    by_id = {match.job_id: match for match in matches}
-    return [
-        (job, by_id[job.id])
-        for job in await load_jobs_in_order(session, list(by_id))
-        if by_id[job.id].seen_key
-        == seen_key(title=job.title, company=job.company, location=job.location, url=job.url)
-    ]
+    rows = await session.scalars(
+        select(Job).where(
+            Job.id.in_([match.job_id for match in matches]),
+            *build_conditions(search_filters(search, now=now)),
+        )
+    )
+    jobs = {
+        seen_key(title=job.title, company=job.company, location=job.location, url=job.url): job
+        for job in rows
+    }
+    return [(jobs[match.seen_key], match) for match in matches if match.seen_key in jobs]
 
 
 async def list_new_matches(
@@ -377,7 +399,7 @@ async def list_new_matches(
     return NewMatchesPage(
         match_count=len(matches.matching),
         new_count=len(matches.new),
-        items=await load_matches(session, matches.new[:limit]),
+        items=await load_matches(session, search, matches.new[:limit], now=now),
     )
 
 
@@ -434,22 +456,30 @@ async def acknowledge(
         matches = await find_matches(session, search, now=now)
         matching = {match.seen_key for match in matches.matching}
     recorded = [key for key in missing if key in matching]
-    await _record_seen(session, search_id, recorded, now=now)
+    acknowledged = await _record_seen(session, search_id, recorded, now=now)
     return SeenResult(
-        acknowledged=len(recorded),
-        already_acknowledged=len(already),
+        acknowledged=acknowledged,
+        already_acknowledged=len(already) + len(recorded) - acknowledged,
         not_matching=[key for key in missing if key not in matching],
         last_seen_at=as_utc(last_seen_at),
     )
 
 
 async def _record_seen(
-    session: AsyncSession, search_id: int, seen_keys: Collection[str], *, now: datetime
-) -> None:
-    """Store keys that are not stored for this search yet."""
+    session: AsyncSession, search_id: int, seen_keys: Sequence[str], *, now: datetime
+) -> int:
+    """Store keys, skip those a concurrent request stored first, and count the stored ones."""
 
-    if seen_keys:
-        await session.execute(
-            insert(SavedSearchSeen),
-            [{"saved_search_id": search_id, "seen_key": key, "seen_at": now} for key in seen_keys],
+    postgres = session.get_bind().dialect.name == "postgresql"
+    stored = 0
+    for start in range(0, len(seen_keys), MAX_SEEN_KEYS):
+        rows = [
+            {"saved_search_id": search_id, "seen_key": key, "seen_at": now}
+            for key in seen_keys[start : start + MAX_SEEN_KEYS]
+        ]
+        insert = postgresql.insert(SavedSearchSeen) if postgres else sqlite.insert(SavedSearchSeen)
+        inserted = await session.scalars(
+            insert.values(rows).on_conflict_do_nothing().returning(SavedSearchSeen.seen_key)
         )
+        stored += len(inserted.all())
+    return stored

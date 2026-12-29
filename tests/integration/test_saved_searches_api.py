@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import Job, Run, SavedSearch, SavedSearchSeen
 from autoapply_agent.schemas.saved_searches import SavedSearchFilters
-from autoapply_agent.services.job_export import rfc3339
+from autoapply_agent.services import saved_searches
+from autoapply_agent.services.job_export import rfc3339, rfc3339_exact
 from autoapply_agent.services.saved_searches import (
     MAX_SAVED_SEARCHES,
     acknowledge,
@@ -144,7 +145,7 @@ def test_a_saved_search_matches_what_its_jobs_request_returns(
     _capture(
         client,
         {"title": "Python Engineer", **pay},
-        {"title": "Python Engineer", "url": "https://mirror.example/1", "company": "Acme, Inc."},
+        {"title": "Python Engineer", "url": "https://mirror.example/1", "company": "ACME"},
         {"title": "100% Python Lead", "location": "Berlin", "score": 0.9},
         {"title": "Go Engineer", "created_at": NOW - timedelta(hours=48)},
     )
@@ -270,8 +271,8 @@ def test_seen_keys_do_not_change_between_releases() -> None:
 
     job = {"title": "C++ Engineer (m/f/d)", "company": "Acme, Inc.", "url": "https://x.example/1"}
 
-    assert seen_key(**job, location="Berlin") == "f818808e09ed57114460d0b93c345c7a"
-    assert seen_key(**job, location=None) == "59a7b74d5822977f8a6795ae25db8b81"
+    assert seen_key(**job, location="Berlin") == "fbf3855ad3b81834e5a1596bc9ce82e9"
+    assert seen_key(**job, location=None) == "5087dd8d4d9cdafdf0bad666410835d4"
 
 
 def test_a_recaptured_or_reposted_job_stays_seen(client: TestClient) -> None:
@@ -282,7 +283,7 @@ def test_a_recaptured_or_reposted_job_stays_seen(client: TestClient) -> None:
     _capture(
         client,
         {"title": "Python Engineer", "score": 0.9},
-        {"title": "PYTHON  engineer", "company": "Acme, Inc.", "url": "https://board.example/1"},
+        {"title": "PYTHON  engineer", "company": " acme", "url": "https://board.example/1"},
         # Committed late: it becomes the first capture after the acknowledgement.
         {"url": "https://board.example/older", "created_at": NOW - timedelta(days=1)},
         run_id="run-2",
@@ -308,7 +309,7 @@ def test_another_title_company_or_location_is_new_even_at_the_same_url(
     assert _new(client, search_id)["match_count"] == 2
 
 
-@pytest.mark.parametrize("missing", [{"title": "***"}, {"company": None}, {"location": " "}])
+@pytest.mark.parametrize("missing", [{"title": " "}, {"company": None}, {"location": " "}])
 def test_jobs_with_a_missing_field_are_told_apart_by_url(
     client: TestClient, missing: dict[str, str | None]
 ) -> None:
@@ -322,6 +323,41 @@ def test_jobs_with_a_missing_field_are_told_apart_by_url(
     assert _new_ids(client, search_id) == []
 
     [other] = _capture(client, {**missing, "url": "https://jobs.example/2"}, run_id="run-2")
+    assert _new_ids(client, search_id) == [other]
+
+
+@pytest.mark.parametrize("company", ["jobs.ashbyhq.com", "unknown"])
+def test_two_employers_on_a_shared_board_are_two_jobs(client: TestClient, company: str) -> None:
+    """Most adapters store the host of the board as the company."""
+
+    [seen] = _capture(client, {"company": company, "url": "https://jobs.ashbyhq.com/one/1"})
+    search_id = _save(client)
+    _seen(client, search_id, seen)
+
+    [other] = _capture(
+        client, {"company": company, "url": "https://jobs.ashbyhq.com/two/2"}, run_id="run-2"
+    )
+
+    assert _new_ids(client, search_id) == [other]
+
+
+@pytest.mark.parametrize(
+    ("field", "seen_text", "new_text"),
+    [
+        ("company", "Co-op Bank", "OP Bank"),
+        ("title", "C++开发工程师", "C#开发工程师"),
+        ("location", "Remote 🇺🇸", "Remote 🇨🇦"),
+    ],
+)
+def test_texts_that_differ_in_a_symbol_are_two_jobs(
+    client: TestClient, field: str, seen_text: str, new_text: str
+) -> None:
+    [seen] = _capture(client, {"url": "https://jobs.example/1", field: seen_text})
+    search_id = _save(client)
+    _seen(client, search_id, seen)
+
+    [other] = _capture(client, {"url": "https://jobs.example/2", field: new_text}, run_id="run-2")
+
     assert _new_ids(client, search_id) == [other]
 
 
@@ -444,6 +480,30 @@ def test_concurrent_acknowledgements_add_up(client: TestClient) -> None:
     assert _new_ids(client, search_id) == ids[:8:-1]
 
 
+def test_the_same_key_sent_twice_at_once_is_stored_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both requests found the key missing before either of them stored it."""
+
+    [job_id] = _capture(client, {"title": "One"})
+    search_id = _save(client)
+    [key] = _keys(client, search_id).values()
+    find = saved_searches.find_matches
+
+    async def other_request_first(session: Any, search: Any, *, now: datetime) -> Any:
+        session.add(SavedSearchSeen(saved_search_id=search.id, seen_key=key, seen_at=now))
+        await session.flush()
+        session.expunge_all()
+        return await find(session, search, now=now)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(saved_searches, "find_matches", other_request_first)
+        result = _send(client, search_id, key)
+
+    assert (result["acknowledged"], result["already_acknowledged"]) == (0, 1)
+    assert job_id not in _new_ids(client, search_id)
+
+
 def test_a_delayed_acknowledgement_never_moves_anything_back(client: TestClient) -> None:
     ids = _capture(client, {"title": "One"}, {"title": "Two"})
     search_id = _save(client)
@@ -507,27 +567,28 @@ def test_a_job_that_inherits_a_deleted_jobs_id_is_new(client: TestClient, age: t
     assert _new_ids(client, other) == [reused]
 
 
-def test_a_job_replaced_during_the_read_is_not_returned_with_the_old_key(
-    client: TestClient,
+@pytest.mark.parametrize("replacement", [{"title": "Fresh"}, {"run_id": "run-1"}])
+def test_a_job_replaced_during_the_read_is_not_returned(
+    client: TestClient, replacement: dict[str, str]
 ) -> None:
-    """Sending that key back would hide the old job, of which another copy is still stored."""
+    """With the old key, sending it back would hide a job that was not shown."""
 
-    _capture(client, {"title": "Old", "url": "https://mirror.example/1", "created_at": NOW})
     [first] = _capture(client, {"title": "Old"}, run_id="run-2")
-    search_id = _save(client)
+    _capture(client, {"title": "Old", "url": "https://mirror.example/1"}, run_id="run-1")
+    search_id = _save(client, filters={"run_id": "run-2"})
+    old = {"title": "Old", "company": "Acme", "location": "Remote", "run_id": "run-2"}
 
     async def read(session: Any) -> list[str]:
         search = await get_saved_search(session, search_id)
         matches = await find_matches(session, search, now=NOW)
         assert [match.job_id for match in matches.new] == [first]
         await session.execute(delete(Job).where(Job.id == first))
-        job = {"title": "Fresh", "company": "Acme", "location": "Remote", "url": "https://x/2"}
-        session.add(Job(id=first, run_id="run-2", score=0.5, plan_steps=[], **job))
+        job = {**old, **replacement, "id": first, "url": "https://x/2"}
+        session.add(Job(score=0.5, plan_steps=[], **job))
         await session.flush()
-        return [loaded.title for loaded, _ in await load_matches(session, matches.new)]
+        return [job.title for job, _ in await load_matches(session, search, matches.new, now=NOW)]
 
     assert _db(client, read) == []
-    assert [job["title"] for job in _new(client, search_id)["jobs"]] == ["Fresh", "Old"]
 
 
 def test_a_job_edited_during_the_read_is_marked_under_what_it_says_now(
@@ -741,5 +802,6 @@ def test_feed_entry_is_marked_updated_when_it_shows_another_capture(client: Test
     entry_id, published, updated = entry()
     client.patch(f"/saved-searches/{search_id}", json={"filters": {"has_salary": True}})
 
-    assert updated == published == rfc3339(NOW - timedelta(days=2))
-    assert entry() == [entry_id, published, rfc3339(NOW)]
+    assert published == rfc3339(NOW - timedelta(days=2))
+    assert updated == rfc3339_exact(NOW - timedelta(days=2))
+    assert entry() == [entry_id, published, rfc3339_exact(NOW)]

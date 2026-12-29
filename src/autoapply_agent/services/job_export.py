@@ -318,8 +318,8 @@ def render_atom_feed(
             entry, "link", {"rel": "alternate", "type": "text/html", "href": _xml_text(link)}
         )
         _add_text(entry, "published", rfc3339(posting.first_seen))
-        shown_at = job.created_at if track_captures else posting.first_seen
-        _add_text(entry, "updated", rfc3339(shown_at))
+        shown_at = rfc3339_exact(job.created_at) if track_captures else rfc3339(posting.first_seen)
+        _add_text(entry, "updated", shown_at)
         _add_text(entry, "summary", entry_summary(job))
 
     return ET.tostring(feed, encoding="utf-8", xml_declaration=True)

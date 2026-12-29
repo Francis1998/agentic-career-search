@@ -486,7 +486,7 @@ async def _distinct_postings(
     return [(job_id, identity) for identity, (job_id, _, _) in order]
 
 
-async def load_jobs_in_order(session: AsyncSession, job_ids: Sequence[int]) -> list[Job]:
+async def _load_in_order(session: AsyncSession, job_ids: Sequence[int]) -> list[Job]:
     """Load jobs by id, preserving the order of ``job_ids``."""
 
     if not job_ids:
@@ -520,7 +520,7 @@ async def search_jobs(
         page = postings[offset : offset + limit]
         return JobSearchPage(
             total=len(postings),
-            items=await load_jobs_in_order(session, [job_id for job_id, _ in page]),
+            items=await _load_in_order(session, [job_id for job_id, _ in page]),
             postings=dict(page),
         )
 
@@ -558,7 +558,7 @@ async def iter_jobs(
         if limit is not None:
             job_ids = job_ids[:limit]
         for start in range(0, len(job_ids), _BATCH_SIZE):
-            for job in await load_jobs_in_order(session, job_ids[start : start + _BATCH_SIZE]):
+            for job in await _load_in_order(session, job_ids[start : start + _BATCH_SIZE]):
                 yield job
         return
 

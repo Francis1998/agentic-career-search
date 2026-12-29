@@ -268,7 +268,8 @@ a job as seen. Errors are `{"detail": ...}`; invalid input is the standard `422`
 - `filters` takes every filter of `GET /jobs` with the same limits, not `sort` or `dedupe`. A
   blank text is refused.
 - A job is new until its `seen_key` is acknowledged for this saved search. The key stands for the
-  normalized title, company and location, plus the URL if one of the three is missing.
+  title, company and location, plus the URL if one of the three is missing or the company is only
+  a web address.
 
 Details: [Saved Searches Guide](guides/SAVED_SEARCHES_GUIDE.md).
 

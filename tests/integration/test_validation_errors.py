@@ -40,3 +40,12 @@ def test_text_that_is_not_unicode_is_refused_not_a_server_error(client: TestClie
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "name"]
+
+
+def test_a_body_that_is_not_utf8_is_refused_not_a_server_error(client: TestClient) -> None:
+    response = client.post(
+        "/saved-searches", content=b"caf\xe9", headers={"content-type": "text/plain"}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["input"] == "caf\ufffd"

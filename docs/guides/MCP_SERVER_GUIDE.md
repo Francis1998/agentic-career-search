@@ -615,7 +615,8 @@ new, the text says how many are not listed. An unknown id is a `not_found` tool 
 [saved searches guide](SAVED_SEARCHES_GUIDE.md).
 
 ```text
-Remote Python: 2 new of 2 matching jobs; 2 listed, newest first. Nothing was marked as seen.
+Remote Python: 3 new of 3 matching jobs; 3 listed, newest first. Nothing was marked as seen.
+#2 0.9000 Senior Python Engineer — Acme Robotics, Inc. · Remote - US · USD 165,000-195,000/yr
 #1 0.9200 Senior Python Engineer — Acme Robotics · Remote - US · USD 165,000-195,000/yr
 #3 0.8800 Staff Platform Engineer (Python, Kubernetes) — Globex · Anywhere · USD 180,000-220,000/yr
 ```

@@ -250,7 +250,8 @@ curl -sS localhost:8000/saved-searches/1/seen -H 'content-type: application/json
 
 ![Saved search demo: new jobs are listed until they are acknowledged](assets/demo/saved-searches.gif)
 
-A job is hidden only if you acknowledged one with the same title, company and location.
+A job is hidden only if you acknowledged one with the same title, company and location; when
+the app cannot tell, it shows the job again.
 [SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) lists what that means when jobs
 are updated, re-posted or removed, and covers the Atom feed and MCP.
 

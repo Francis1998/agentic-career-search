@@ -74,7 +74,7 @@ async def run_demo() -> list[str]:
         shown = await show_new(search["id"])
         seen_path = f"/saved-searches/{search['id']}/seen"
         result = await call("POST", seen_path, {"seen_keys": shown[:1]})
-        lines.append(f"  acknowledged {result['acknowledged']}; the other one stays new")
+        lines.append(f"  acknowledged {result['acknowledged']}; the others stay new")
         await call("POST", seen_path, {"seen_keys": await show_new(search["id"])})
 
         await capture()
@@ -120,6 +120,7 @@ def main() -> None:
                 ("  0 new", (126, 231, 135)),
                 ("  1 new", (255, 189, 46)),
                 ("  2 new", (255, 189, 46)),
+                ("  3 new", (255, 189, 46)),
             ),
             pause_before=("# ", "GET ", "POST "),
             rows=20,

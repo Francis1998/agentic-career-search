@@ -3,26 +3,29 @@ $ uv run --offline --frozen python scripts/demo_saved_searches.py
 POST /saved-searches  {"name": "Remote Python", "filters": {"q": "python", "remote": true}}
   same filters as GET /jobs?q=python&remote=true&dedupe=true
 GET /saved-searches/1/new
-  2 new of 2 matching
+  3 new of 3 matching
+  #2 Senior Python Engineer | Acme Robotics, Inc. | Remote - US
   #1 Senior Python Engineer | Acme Robotics | Remote - US
   #3 Staff Platform Engineer (Python, Kubernetes) | Globex | Anywhere
 # Reading marks nothing: ask again, get the same answer
 GET /saved-searches/1/new
-  2 new of 2 matching
+  3 new of 3 matching
+  #2 Senior Python Engineer | Acme Robotics, Inc. | Remote - US
   #1 Senior Python Engineer | Acme Robotics | Remote - US
   #3 Staff Platform Engineer (Python, Kubernetes) | Globex | Anywhere
-POST /saved-searches/1/seen  {"seen_keys": ["785dc8afb5f35c143e4c27677c878006"]}
-  acknowledged 1; the other one stays new
+POST /saved-searches/1/seen  {"seen_keys": ["9da3f2aebb14a21e4a056f387a24afc0"]}
+  acknowledged 1; the others stay new
 GET /saved-searches/1/new
-  1 new of 2 matching
+  2 new of 3 matching
+  #1 Senior Python Engineer | Acme Robotics | Remote - US
   #3 Staff Platform Engineer (Python, Kubernetes) | Globex | Anywhere
-POST /saved-searches/1/seen  {"seen_keys": ["5bf730229077aceb31943c82526a6050"]}
+POST /saved-searches/1/seen  {"seen_keys": ["d16dc9a4004dd587fcc10495d3f7c7a1", "b2f290fae443e770228aa64bc4e93d94"]}
 # Noon run captured the same 8 jobs again
 GET /saved-searches/1/new
-  0 new of 2 matching
+  0 new of 3 matching
 # Evening run adds one job, time-stamped two days before the last look
 GET /saved-searches/1/new
-  1 new of 3 matching
+  1 new of 4 matching
   #25 Python Data Engineer | Soylent | Remote - US
 GET /saved-searches
-  Remote Python: 1 new of 3
+  Remote Python: 1 new of 4
