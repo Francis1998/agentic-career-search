@@ -118,6 +118,22 @@ jq -n --rawfile resume docs/guides/RESUME_JOB_MATCH_SAMPLE_RESUME.txt '{resume_t
 [RESUME_JOB_MATCH_GUIDE.md](docs/guides/RESUME_JOB_MATCH_GUIDE.md) covers the skill lexicon,
 `sort=blend`, CSV output, limits and privacy.
 
+Then ask what the collected jobs have in common: which skills they mention most, what they pay
+and which of those skills your resume lacks. Each share comes with a 95 % interval, and the
+answer says how many jobs were stored without a description (only their titles can be read):
+
+```bash
+curl -sS 'localhost:8000/jobs/skills?limit=10&format=markdown'
+jq -n --rawfile resume docs/guides/RESUME_JOB_MATCH_SAMPLE_RESUME.txt '{resume_text: $resume}' \
+  | curl -sS localhost:8000/jobs/skills/gap -H 'content-type: application/json' -d @- \
+  | jq -c '.missing[] | [.skill, .jobs, .share]'
+```
+
+![Skill demand — real terminal session](assets/demo/skill-demand.gif)
+
+[SKILL_DEMAND_GUIDE.md](docs/guides/SKILL_DEMAND_GUIDE.md) has a worked example and explains the
+interval, the pay medians and why your jobs are not the job market.
+
 Track the jobs you go for through `saved → applied → interview → offer → accepted / rejected`,
 with an append-only timeline, follow-up dates, a board, a spreadsheet-safe CSV export and a
 follow-up calendar feed (local bookkeeping only: nothing is ever submitted):
@@ -263,6 +279,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Decisions | Deterministic score, priority tier, matched terms, rationale, plan steps per job | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Search & export | Filters, `X-Total-Count` paging, cross-board dedupe, OWASP-safe CSV, JSON Lines, Atom 1.0 | [Search & export guide](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md) |
 | Resume match | `POST /jobs/match` and MCP `match_resume_to_jobs`: rank jobs against resume text with a 254-skill alias-aware lexicon (`k8s` → `kubernetes`); match score, matched/missing skills, explanation, `sort=match\|blend`, CSV; resume never stored or logged | [Resume match guide](docs/guides/RESUME_JOB_MATCH_GUIDE.md) |
+| Skill demand | `GET /jobs/skills`: the skills the matching jobs mention, with count, share, Wilson 95 % interval and median stated pay in one currency (hidden below 5 jobs); JSON / CSV / Markdown. `POST /jobs/skills/gap`: the same skills split by whether your resume has them; resume never stored or logged. Describes your collection, not the market | [Skill demand guide](docs/guides/SKILL_DEMAND_GUIDE.md) |
 | Pay transparency | Stated pay per job from schema.org `baseSalary` or description text ("$120k–$150k", "$45/hr", "€60.000"), typed and annualized (hour ×2080, day ×260, week ×52, month ×12) in ISO 4217 currencies; `min_salary` / `max_salary` (overlap), `salary_currency`, `has_salary`, `sort=salary` on list, export, feed, match and MCP; false positives such as "$5M Series A" or "$50 stipend" rejected; informational only | [Pay transparency guide](docs/guides/PAY_TRANSPARENCY_GUIDE.md) |
 | Application tracker | `/applications`: persistent pipeline `saved → applied → interview → offer → accepted/rejected` on one state machine (illegal moves `409`), append-only timeline, follow-ups (overdue/due), board, CSV/JSONL export, iCalendar follow-up feed; MCP `list_applications` / `get_application`; never submits anything | [Application tracker guide](docs/guides/APPLICATION_TRACKER_GUIDE.md) |
 | Application analytics | `GET /applications/analytics`: funnel and stage-to-stage conversion, response / interview / offer rates with n, Wilson 95 % intervals and small-sample flags, days to first response (median, p75), time in stage, outcomes, breakdowns by source, company, score band, remote and stated pay, weekly cohorts in your time zone, stale applications; `as_of` replay, JSON / tidy CSV / Markdown; MCP `application_analytics`; never implies causation | [Application analytics guide](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) |
@@ -362,6 +379,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 - `GET /jobs/export?format=csv|jsonl` stream filtered results as a download (CSV includes the stated and annualized pay columns)
 - `GET /jobs/feed.atom` subscribe to new matches (Atom 1.0; entry summaries state the pay range)
 - `POST /jobs/match` rank jobs against resume text (JSON body: `resume_text` + the `GET /jobs` filters, `sort=match|blend`, `limit`, `min_match`); matched/missing skills; `?format=csv`
+- `GET /jobs/skills` count the skills the matching jobs mention (the `GET /jobs` filters, `dedupe` on by default, `described_only`, `min_jobs`, `limit`, `sort=demand|pay|name`, `pay_currency`, `format=json|csv|markdown`); `POST /jobs/skills/gap` split them by resume (JSON body: `resume_text` + the same filters)
 - `POST /applications` track a captured job (`404` unknown job, `409` already tracked); `GET /applications` list (`stage`, `company`, `q`, `follow_up=overdue|due|scheduled|none`, `due_within_days`, `include_archived`, `job_id`, `sort`, `limit`/`offset`)
 - `GET /applications/board` pipeline grouped by stage with counts; `GET /applications/{id}`; `PATCH /applications/{id}` move stage (`409` on illegal moves), notes, follow-up
 - `GET /applications/agenda` dated follow-ups and active interview rounds, local calendar days first and older tasks next (`timezone`, `days`, `limit`, `offset`)
@@ -388,6 +406,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | [docs/guides/JOB_SEARCH_EXPORT_GUIDE.md](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md) | Filters, CSV/JSONL export, Atom feed |
 | [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP_SERVER_GUIDE.md) | Read-only MCP server for AI assistants: client setup, tools, privacy |
 | [docs/guides/RESUME_JOB_MATCH_GUIDE.md](docs/guides/RESUME_JOB_MATCH_GUIDE.md) | Resume-to-job match: API + MCP reference, skill lexicon, ranking, privacy |
+| [docs/guides/SKILL_DEMAND_GUIDE.md](docs/guides/SKILL_DEMAND_GUIDE.md) | Skill demand and resume gap: worked example, reading the interval, pay medians, sample bias, limits |
 | [docs/guides/APPLICATION_TRACKER_GUIDE.md](docs/guides/APPLICATION_TRACKER_GUIDE.md) | Application tracker: pipeline stages, timeline, follow-ups, board, CSV and calendar exports, MCP |
 | [docs/guides/APPLICATION_ANALYTICS_GUIDE.md](docs/guides/APPLICATION_ANALYTICS_GUIDE.md) | Application analytics: metric definitions, funnel, Wilson intervals, response times, breakdowns, cohorts, stale applications, CSV / Markdown, MCP |
 | [docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md](docs/guides/INTERVIEWS_AND_CONTACTS_GUIDE.md) | Interviews and contacts: rounds in IANA time zones, upcoming windows, stage suggestions, contacts linked to applications, calendar feed, exports, MCP |

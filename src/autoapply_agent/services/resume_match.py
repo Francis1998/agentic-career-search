@@ -27,7 +27,7 @@ import heapq
 import html
 import io
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -171,6 +171,41 @@ class MatchPage:
     items: list[RankedJob]
 
 
+def _description_texts(job: Job) -> Iterator[str]:
+    """Every :data:`JOB_TEXT_FIELDS` string of ``job.raw``, in field order."""
+
+    raw = job.raw if isinstance(job.raw, dict) else {}
+    for name in JOB_TEXT_FIELDS:
+        value = raw.get(name)
+        texts = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+        for text in texts:
+            if isinstance(text, str):
+                yield text
+
+
+def _plain_text(text: str) -> str:
+    """Drop HTML tags, then decode entities."""
+
+    return html.unescape(_HTML_TAG.sub(" ", text))
+
+
+def has_description(job: Job) -> bool:
+    """Whether a job has posting text besides its title.
+
+    Args:
+        job: Persisted job.
+
+    Returns:
+        True when a :data:`JOB_TEXT_FIELDS` value holds a letter or digit once HTML is
+        dropped (its first :data:`MAX_JOB_TEXT_CHARS` characters are checked).
+    """
+
+    return any(
+        any(character.isalnum() for character in _plain_text(text[:MAX_JOB_TEXT_CHARS]))
+        for text in _description_texts(job)
+    )
+
+
 def job_match_text(job: Job) -> str:
     """Text of a job that is scanned for skills.
 
@@ -185,18 +220,13 @@ def job_match_text(job: Job) -> str:
         Plain text, title first.
     """
 
-    raw = job.raw if isinstance(job.raw, dict) else {}
     parts = [job.title]
     budget = MAX_JOB_TEXT_CHARS - len(job.title)
-    for name in JOB_TEXT_FIELDS:
-        value = raw.get(name)
-        texts = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-        for text in texts:
-            if isinstance(text, str) and budget > 0:
-                parts.append(text[:budget])
-                budget -= len(parts[-1]) + 1
-    joined = "\n".join(parts)[:MAX_JOB_TEXT_CHARS]
-    return html.unescape(_HTML_TAG.sub(" ", joined))
+    for text in _description_texts(job):
+        if budget > 0:
+            parts.append(text[:budget])
+            budget -= len(parts[-1]) + 1
+    return _plain_text("\n".join(parts)[:MAX_JOB_TEXT_CHARS])
 
 
 def match_skills(job_skills: Sequence[str], profile: ResumeProfile) -> SkillMatch:
