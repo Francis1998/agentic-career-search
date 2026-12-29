@@ -61,6 +61,8 @@ source on SQLite and fail with a 500 (`database is locked`).
 | `GET` | `/jobs/export` | Stream every match as `format=csv` (default, OWASP CSV-injection safe) or `format=jsonl` |
 | `GET` | `/jobs/feed.atom` | Atom 1.0 feed of the newest distinct matches (stable entry ids) |
 | `POST` | `/jobs/match` | Rank jobs against resume text: `match_score`, `matched_skills`, `missing_skills`, `explanation`; `?format=csv` |
+| `GET` | `/jobs/skills` | Skills the matching jobs mention: count, share, 95 % interval, median stated pay; `format=json\|csv\|markdown` |
+| `POST` | `/jobs/skills/gap` | The same skills split into `present` and `missing` for a resume |
 
 Shared filters: `q` (each term in title/company/location), `company`, `location`, `remote`, `min_score`, `source_config_id`, `run_id`, `created_after` (ISO-8601), `hours_old`, and the pay filters below. `/jobs` and `/jobs/export` also take `sort=newest|score|salary` and `dedupe=true|false`; the feed is always deduplicated. Without parameters `GET /jobs` still returns the 50 newest jobs. Semantics, recipes and security notes: [Job Search, Export & Atom Feed Guide](guides/JOB_SEARCH_EXPORT_GUIDE.md).
 
@@ -105,6 +107,20 @@ each job's title and description-like `raw` fields with a curated alias-aware le
 for a non-JSON body, `422` for invalid fields (inputs are never echoed). The resume is never
 stored or logged (only its SHA-256 digest is logged). Details:
 [Resume-to-Job Match Guide](guides/RESUME_JOB_MATCH_GUIDE.md).
+
+`GET /jobs/skills` takes the shared filters plus `dedupe` (default `true`), `described_only`
+(default `false`), `min_jobs` (default 1), `limit` (1–500, default 25),
+`sort=demand|pay|name`, `pay_currency` and `format=json|csv|markdown`. Each entry of `skills` has
+`skill`, `jobs`, `share`, `ci_low`, `ci_high` (Wilson 95 %), `pay_jobs` and `pay_median_annual`
+(`null` below 5 jobs). `jobs_analyzed` is the denominator; `jobs_without_description` counts
+jobs of which only the title is known; `scan_limit_reached` is `true` when more than the newest
+5,000 jobs match. Pay uses one currency (`pay_currency`, else `salary_currency`, else the most
+common one) and is never converted; a `pay_currency` that contradicts `salary_currency` is a
+`422`. `X-Total-Count` is the number of skills before `limit`.
+
+`POST /jobs/skills/gap` takes `resume_text` plus the same fields (not `sort` or `format`) as a
+JSON body and returns `present` and `missing`, most demanded first. Its limits, errors and privacy
+rules are those of `POST /jobs/match`. Details: [Skill Demand Guide](guides/SKILL_DEMAND_GUIDE.md).
 
 ## Applications
 

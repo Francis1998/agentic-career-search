@@ -34,6 +34,9 @@
   bodies are capped at 1 MiB while they stream in (`413`), `resume_text` at 50,000
   characters, results at `limit` ≤ 500 (MCP 50), and 20,000 characters of each posting are
   scanned.
+- Skill demand (`GET /jobs/skills`, `POST /jobs/skills/gap`) reads at most the newest 5,000
+  matching jobs per request and reports when more matched. The gap has the body and resume
+  limits of resume matching.
 
 ## Data Handling
 
@@ -44,9 +47,9 @@
   configured webhook if an integration calls it; the standard worker does not.
 - Avoid storing secrets in source configs.
 - Use `.env` for local configuration and keep it out of git.
-- Resume text sent to `POST /jobs/match` or `match_resume_to_jobs` is processed in memory
-  for that request only: it is never written to the database, logs or the MCP audit log,
-  and validation errors never echo it. The API logs one line per match with the SHA-256
+- Resume text sent to `POST /jobs/match`, `POST /jobs/skills/gap` or `match_resume_to_jobs`
+  is processed in memory for that request only: it is never written to the database, logs or
+  the MCP audit log, and validation errors never echo it. The API logs one line per request with the SHA-256
   digest of the resume and counts; the audit log keeps its keyed argument hash.
 
 ## Responsible Use

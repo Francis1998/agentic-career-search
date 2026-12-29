@@ -1,0 +1,52 @@
+$ export DATABASE_URL=sqlite+aiosqlite:///./skill-demo.db
+$ uv run python scripts/seed_skill_demo.py
+seeded 25 synthetic jobs into sqlite+aiosqlite:///./skill-demo.db
+$ ENABLE_WORKER=false uv run uvicorn autoapply_agent.main:app --port 8000 --log-level warning &
+$ curl -s 'localhost:8000/jobs/skills?q=backend&hours_old=720&limit=10&format=markdown'
+# Skill demand
+
+2026-12-29T17:45:41Z · 20 jobs analyzed of 20 matching · 2 without a description · 10 of 32 skills
+
+Filters: q=backend, created\_after=2026-11-29T17:45:41.347060Z, dedupe=True, described\_only=False, min\_jobs=1
+
+| Skill | Jobs | Share | 95% interval | Median pay (USD/year) |
+|---|---:|---:|---:|---:|
+| backend development | 20 | 100.0% | 83.9-100.0% | 175,000 (n=15) |
+| python | 10 | 50.0% | 29.9-70.1% | 172,500 (n=8) |
+| aws | 9 | 45.0% | 25.8-65.8% | 185,000 (n=9) |
+| postgresql | 8 | 40.0% | 21.9-61.3% | 180,000 (n=7) |
+| docker | 7 | 35.0% | 18.1-56.7% | 162,500 (n=6) |
+| kafka | 7 | 35.0% | 18.1-56.7% | 187,500 (n=6) |
+| kubernetes | 7 | 35.0% | 18.1-56.7% | 195,000 (n=6) |
+| go | 5 | 25.0% | 11.2-46.9% | - (n=4) |
+| redis | 4 | 20.0% | 8.1-41.6% | - (n=4) |
+| java | 3 | 15.0% | 5.2-36.0% | - (n=2) |
+| *All analyzed jobs* | 20 | | | 175,000 (n=15) |
+
+- These are the jobs you collected, not the job market: your sources, searches and filters decide what is counted.
+- 2 of 20 jobs had no stored description, so only the title was read and skills are undercounted. described_only=true leaves such jobs out.
+- Pay is the median midpoint of the annualized ranges stated in USD, shown for 5 or more jobs. It is an association: it says what jobs that mention a skill state, not what the skill is worth.
+- Pay in other currencies is never converted and is left out (EUR 2).
+$ curl -s 'localhost:8000/jobs/skills?q=backend&hours_old=720' | jq -c '.pay'
+{"currency":"USD","currency_basis":"most_common","min_jobs":5,"jobs_by_currency":{"USD":15,"EUR":2},"pay_jobs":15,"pay_median_annual":175000}
+$ curl -s 'localhost:8000/jobs/skills?q=backend&hours_old=720&described_only=true' | jq -r '"\(.jobs_analyzed) jobs analyzed", (.skills[1:4][] | "\(.skill) \(.share) [\(.ci_low), \(.ci_high)]")'
+18 jobs analyzed
+aws 0.5 [0.2903, 0.7097]
+python 0.5 [0.2903, 0.7097]
+postgresql 0.4444 [0.2456, 0.6628]
+$ jq -n --rawfile resume docs/guides/RESUME_JOB_MATCH_SAMPLE_RESUME.txt '{resume_text: $resume, q: "backend", hours_old: 720, min_jobs: 2}' | curl -s localhost:8000/jobs/skills/gap -H 'content-type: application/json' -d @- | jq -r '(.present[:5][] | "have     \(.skill): \(.jobs) jobs"), (.missing[] | "MISSING  \(.skill): \(.jobs) jobs, 95% interval \(.ci_low)-\(.ci_high)")'
+have     backend development: 20 jobs
+have     python: 10 jobs
+have     aws: 9 jobs
+have     postgresql: 8 jobs
+have     docker: 7 jobs
+MISSING  kafka: 7 jobs, 95% interval 0.1812-0.5671
+MISSING  java: 3 jobs, 95% interval 0.0524-0.3604
+MISSING  distributed systems: 2 jobs, 95% interval 0.0279-0.301
+$ curl -s 'localhost:8000/jobs/skills?q=backend&hours_old=720&sort=pay&limit=3&format=csv'
+"skill","jobs","jobs_analyzed","share","ci_low","ci_high","pay_currency","pay_jobs","pay_median_annual","jobs_matching","jobs_without_description","scan_limit_reached"
+"kubernetes","7","20","0.35","0.1812","0.5671","USD","6","195000","20","2","false"
+"kafka","7","20","0.35","0.1812","0.5671","USD","6","187500","20","2","false"
+"aws","9","20","0.45","0.2582","0.6579","USD","9","185000","20","2","false"
+$ curl -s 'localhost:8000/jobs/skills?salary_currency=USD&pay_currency=EUR' | jq -c '.detail[]'
+{"type":"value_error","loc":["query","pay_currency"],"msg":"salary_currency=USD keeps only jobs paying in USD; use the same pay_currency or drop one of them"}
