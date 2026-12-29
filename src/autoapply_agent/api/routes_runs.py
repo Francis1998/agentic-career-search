@@ -105,7 +105,8 @@ async def cancel_run(run_id: str, session: AsyncSession = Depends(get_session)) 
     flagged_run_id = await session.scalar(
         update(Run)
         .where(Run.id == run_id, Run.status.in_(cancellable_states))
-        .values(cancel_requested=True)
+        # Keep ``updated_at``: it is the worker's sign of life, and a cancel is not one.
+        .values(cancel_requested=True, updated_at=Run.updated_at)
         .returning(Run.id)
         .execution_options(synchronize_session=False)
     )
@@ -126,7 +127,12 @@ async def cancel_run(run_id: str, session: AsyncSession = Depends(get_session)) 
         run.finished_at = utc_now()
         await append_run_event(session, run.id, "run.cancelled", "Run cancelled while queued")
     else:
-        run.status = RunStatus.CANCEL_REQUESTED.value
+        await session.execute(
+            update(Run)
+            .where(Run.id == run_id)
+            .values(status=RunStatus.CANCEL_REQUESTED.value, updated_at=Run.updated_at)
+            .execution_options(synchronize_session=False)
+        )
         await append_run_event(session, run.id, "run.cancel_requested", "Cancellation requested")
 
     await session.commit()
