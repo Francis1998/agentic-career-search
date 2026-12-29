@@ -39,6 +39,7 @@ from autoapply_agent.services.job_search import (
 )
 
 MAX_SAVED_SEARCHES = 100
+_CREATE_LOCK_ID = 0x5361_7665  # PostgreSQL advisory lock of this app's saved searches.
 MAX_SEEN_KEYS = 500
 """Largest page of new matches, and most keys one acknowledgement takes."""
 
@@ -210,10 +211,10 @@ async def create_saved_search(
         sqlalchemy.exc.IntegrityError: If the name is taken.
     """
 
-    # The limit is exact under concurrency. PostgreSQL: whoever locks the stored searches
-    # second waits for the first to commit and then counts its row. SQLite ignores the lock
-    # and serializes writers itself, from the insert on, so the count comes after it.
-    await session.execute(select(SavedSearch.id).order_by(SavedSearch.id).with_for_update())
+    # Creations run one after another, so the limit is exact. SQLite serializes writers itself,
+    # from the insert on, which is why the count comes after it.
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(select(func.pg_advisory_xact_lock(_CREATE_LOCK_ID)))
     search = SavedSearch(name=name, filters=filters, created_at=now, updated_at=now)
     session.add(search)
     await session.flush()
@@ -336,10 +337,19 @@ async def find_matches(
 
 
 async def load_matches(session: AsyncSession, matches: Sequence[Match]) -> list[tuple[Job, Match]]:
-    """Load the job of each match, in the same order."""
+    """Load the job of each match, in the same order.
+
+    A row that was replaced since the matches were found (SQLite reuses ids) is left out until
+    the next read: with the old key, acknowledging it would hide a job that was not shown.
+    """
 
     by_id = {match.job_id: match for match in matches}
-    return [(job, by_id[job.id]) for job in await load_jobs_in_order(session, list(by_id))]
+    return [
+        (job, by_id[job.id])
+        for job in await load_jobs_in_order(session, list(by_id))
+        if by_id[job.id].seen_key
+        == seen_key(title=job.title, company=job.company, location=job.location, url=job.url)
+    ]
 
 
 async def list_new_matches(

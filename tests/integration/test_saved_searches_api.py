@@ -21,6 +21,7 @@ from autoapply_agent.services.saved_searches import (
     find_matches,
     get_saved_search,
     list_new_matches,
+    load_matches,
     seen_key,
 )
 from tests.integration.test_schedules_api import _client
@@ -504,6 +505,29 @@ def test_a_job_that_inherits_a_deleted_jobs_id_is_new(client: TestClient, age: t
     assert _new_ids(client, other) == [reused]
 
 
+def test_a_job_replaced_during_the_read_is_not_returned_with_the_old_key(
+    client: TestClient,
+) -> None:
+    """Sending that key back would hide the old job, of which another copy is still stored."""
+
+    _capture(client, {"title": "Old", "url": "https://mirror.example/1", "created_at": NOW})
+    [first] = _capture(client, {"title": "Old"}, run_id="run-2")
+    search_id = _save(client)
+
+    async def read(session: Any) -> list[str]:
+        search = await get_saved_search(session, search_id)
+        [matches] = await find_matches(session, [search], now=NOW)
+        assert [match.job_id for match in matches.new] == [first]
+        await session.execute(delete(Job).where(Job.id == first))
+        job = {"title": "Fresh", "company": "Acme", "location": "Remote", "url": "https://x/2"}
+        session.add(Job(id=first, run_id="run-2", score=0.5, plan_steps=[], **job))
+        await session.flush()
+        return [loaded.title for loaded, _ in await load_matches(session, matches.new)]
+
+    assert _db(client, read) == []
+    assert [job["title"] for job in _new(client, search_id)["jobs"]] == ["Fresh", "Old"]
+
+
 # ---------------------------------------------------------------------------
 # CRUD, overview, feed
 # ---------------------------------------------------------------------------
@@ -659,3 +683,17 @@ def test_feed_entry_ids_survive_backdated_and_deleted_captures(client: TestClien
 
     _db(client, lambda session: session.execute(delete(Job).where(Job.id == first)))
     assert _entries(_feed(client, search_id)) == before
+
+
+def test_feed_is_marked_updated_when_a_backdated_job_arrives(client: TestClient) -> None:
+    """No entry is newer than before, so the entry dates alone would not show the change."""
+
+    _capture(client, {"title": "One"})
+    search_id = _save(client)
+
+    def updated() -> datetime:
+        return datetime.fromisoformat(str(_feed(client, search_id).findtext(f"{ATOM}updated")))
+
+    before = updated()
+    _capture(client, {"title": "Two", "created_at": NOW - timedelta(days=3)})
+    assert updated() > before

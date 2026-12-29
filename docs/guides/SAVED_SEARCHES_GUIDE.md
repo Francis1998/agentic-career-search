@@ -159,7 +159,8 @@ usual `422` list for invalid input, for example `min_salary` without `salary_cur
 Subscribe to `http://localhost:8000/saved-searches/1/feed.atom`. Its address stays the same when
 you rename the search or edit the filters. The id of an entry is made from the job's key, so it
 does not change when the job is captured again and your reader shows the job once. Acknowledged
-jobs stay in the feed, because feed readers keep their own read state.
+jobs stay in the feed, because feed readers keep their own read state. The feed's own `updated`
+time is the time of the request, so that a reader also notices a job with a date in the past.
 
 The feed has the newest matches by the date a job was first captured, up to `limit`. An old job
 that starts to match today can be below that limit, so use `/new` as the complete list.

@@ -332,5 +332,7 @@ async def search_feed(
         self_url=str(request.url),
         fallback_link=fallback_link,
         generated_at=now,
+        # A back-dated job or an edit changes the feed without adding a newer entry.
+        always_updated=True,
     )
     return Response(content=document, media_type=ATOM_MEDIA_TYPE)

@@ -273,6 +273,7 @@ def render_atom_feed(
     self_url: str,
     fallback_link: Callable[[Job], str],
     generated_at: datetime,
+    always_updated: bool = False,
 ) -> bytes:
     """Render jobs as an Atom 1.0 (RFC 4287) feed document.
 
@@ -284,6 +285,8 @@ def render_atom_feed(
         self_url: URL the feed was requested from (``rel="self"``).
         fallback_link: Link for jobs whose URL is not ``http(s)``.
         generated_at: Feed ``updated`` value when there are no entries.
+        always_updated: Use ``generated_at`` with entries too, for a feed that can change
+            without a newer entry.
 
     Returns:
         UTF-8 encoded XML document.
@@ -292,8 +295,11 @@ def render_atom_feed(
     feed = ET.Element("feed", {"xmlns": ATOM_NAMESPACE})
     _add_text(feed, "id", feed_id)
     _add_text(feed, "title", title)
-    updated = max((posting.first_seen for _, posting in entries), default=as_utc(generated_at))
-    _add_text(feed, "updated", rfc3339(updated))
+    if always_updated:
+        _add_text(feed, "updated", rfc3339_exact(generated_at))
+    else:
+        updated = max((posting.first_seen for _, posting in entries), default=as_utc(generated_at))
+        _add_text(feed, "updated", rfc3339(updated))
     ET.SubElement(
         feed,
         "link",
