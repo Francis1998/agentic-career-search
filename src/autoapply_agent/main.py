@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autoapply_agent.adapters.adp import AdpAdapter
@@ -127,6 +128,7 @@ from autoapply_agent.adapters.workintheopen import WorkintheopenAdapter
 from autoapply_agent.adapters.yello import YelloAdapter
 from autoapply_agent.adapters.ziprecruiter import ZiprecruiterAdapter
 from autoapply_agent.adapters.zoho_recruit import ZohoRecruitAdapter
+from autoapply_agent.api.errors import validation_error_response
 from autoapply_agent.api.routes_applications import router as applications_router
 from autoapply_agent.api.routes_contacts import router as contacts_router
 from autoapply_agent.api.routes_health import router as health_router
@@ -354,6 +356,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=active_settings.app_name, version="0.1.0", lifespan=lifespan)
     app.include_router(_create_api_router())
+    app.add_exception_handler(RequestValidationError, validation_error_response)
     return app
 
 
