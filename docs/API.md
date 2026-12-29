@@ -261,13 +261,14 @@ a job as seen. Errors are `{"detail": ...}`; invalid input is the standard `422`
 | `GET` | `/saved-searches/{search_id}` | One saved search with its counts |
 | `PATCH` | `/saved-searches/{search_id}` | Change `name` or replace `filters`; acknowledgements are kept |
 | `DELETE` | `/saved-searches/{search_id}` | Delete it and its acknowledgements (`204`); jobs stay |
-| `GET` | `/saved-searches/{search_id}/new` | New matches, newest first (`limit` 1–500, `cursor`): `{new_count, match_count, job_ids, jobs, next_cursor}` |
-| `POST` | `/saved-searches/{search_id}/seen` | Acknowledge `{job_ids}` (up to 500): `{acknowledged, already_acknowledged, unknown_job_ids, last_seen_at}` |
+| `GET` | `/saved-searches/{search_id}/new` | New matches, newest first (`limit` 1–500): `{new_count, match_count, seen_keys, jobs}` |
+| `POST` | `/saved-searches/{search_id}/seen` | Acknowledge `{seen_keys}` (up to 500): `{acknowledged, already_acknowledged, not_matching, last_seen_at}` |
 | `GET` | `/saved-searches/{search_id}/feed.atom` | Atom 1.0 feed of the matches (`limit` 1–200) |
 
-- `filters` takes every filter of `GET /jobs` with the same limits, not `sort` or `dedupe`: the
-  matches are those of `GET /jobs?...&dedupe=true`, newest first.
-- A posting is new until one of its captures is acknowledged for this saved search.
+- `filters` takes every filter of `GET /jobs` with the same limits, not `sort` or `dedupe`. A
+  blank text is refused.
+- A job is new until its `seen_key` is acknowledged for this saved search. The key stands for the
+  normalized title, company and location, plus the URL if one of the three is missing.
 
 Details: [Saved Searches Guide](guides/SAVED_SEARCHES_GUIDE.md).
 
@@ -295,7 +296,7 @@ handshake.
 | `list_schedules` | `GET /schedules` (`paused`, `kind`; `limit` ≤ 50) |
 | `get_schedule` | `GET /schedules/{id}` (next five fires) + its most recent `GET /schedules/{id}/history` |
 | `list_saved_searches` | `GET /saved-searches` (`limit` ≤ 50) |
-| `list_new_matches` | `GET /saved-searches/{id}/new` (`limit` ≤ 50, `cursor`); marks nothing as seen |
+| `list_new_matches` | `GET /saved-searches/{id}/new` (`limit` ≤ 50); marks nothing as seen |
 
 There are no MCP tools for the routes that change state (`POST /source-configs`, `PATCH`,
 `POST /runs`, `POST /runs/{run_id}/cancel`, `POST`/`PATCH /applications...`, `POST`/`PUT`/`PATCH`/`DELETE /contacts...` and `/interviews...`, `POST`/`PATCH`/`DELETE /schedules...` and `/saved-searches...`); `POST /jobs/match`

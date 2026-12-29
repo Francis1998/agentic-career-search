@@ -71,8 +71,8 @@ LLM inside the server, and nothing written back.
 | `list_contacts` | The contacts book (recruiters, hiring managers, interviewers, referrers) with `q`, `company`, `tag`, `application_id`, `relationship` filters, sort and paging; each contact's linked applications and interviews, a notes preview | `services/contacts.py` (`GET /contacts`) |
 | `list_schedules` | Recurring discovery schedules (interval or cron + time zone, query, sources, overlap policy, paused state and note, next planned fire, last run), soonest next fire first; `paused` / `kind` filters, paging (`limit` ≤ 50) | `services/schedules.py` (`GET /schedules`) |
 | `get_schedule` | One schedule with its last run's status, next five planned fires (UTC and local time) and its most recent history events with reasons (`history_limit` ≤ 200) | `services/schedules.py` (`GET /schedules/{id}/history`) |
-| `list_saved_searches` | Saved searches with their filters, how many postings match and how many are new to the user; paging (`limit` ≤ 50) | `services/saved_searches.py` (`GET /saved-searches`) |
-| `list_new_matches` | The matches of one saved search the user has not acknowledged, newest first, with `next_cursor`; never marks them as seen | `services/saved_searches.py` (`GET /saved-searches/{id}/new`) |
+| `list_saved_searches` | Saved searches with their filters, how many jobs match and how many are new to the user; paging (`limit` ≤ 50) | `services/saved_searches.py` (`GET /saved-searches`) |
+| `list_new_matches` | The newest matches of one saved search the user has not acknowledged (`limit` ≤ 50), with the number of all new ones; never marks them as seen | `services/saved_searches.py` (`GET /saved-searches/{id}/new`) |
 
 All sixteen tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, validate their arguments against the
@@ -608,14 +608,14 @@ Last 3 of 4 history events, newest first:
 
 Read the user's saved searches (`/saved-searches`). `list_saved_searches` takes `limit`
 (default 10, max 50) and `offset` and returns each search's `filters`, `match_count`,
-`new_count` and `last_seen_at`. `list_new_matches` takes `saved_search_id`, `limit` and
-`cursor` and returns `jobs` in the shape of `search_jobs`, plus both counts and
-`next_cursor`. Calling it twice returns the same jobs: only the HTTP API can acknowledge
-them. An unknown id is a `not_found` tool error. See the
+`new_count` and `last_seen_at`. `list_new_matches` takes `saved_search_id` and `limit` and
+returns `jobs` in the shape of `search_jobs`, plus both counts. Calling it twice returns the
+same jobs: only the HTTP API can acknowledge them. It has no paging: if more than 50 jobs are
+new, the text says how many are not listed. An unknown id is a `not_found` tool error. See the
 [saved searches guide](SAVED_SEARCHES_GUIDE.md).
 
 ```text
-Remote Python: 2 new of 2 matching postings; 2 on this page, newest first. Nothing was marked as seen.
+Remote Python: 2 new of 2 matching jobs; 2 listed, newest first. Nothing was marked as seen.
 #1 0.9200 Senior Python Engineer — Acme Robotics · Remote - US · USD 165,000-195,000/yr
 #3 0.8800 Staff Platform Engineer (Python, Kubernetes) — Globex · Anywhere · USD 180,000-220,000/yr
 ```

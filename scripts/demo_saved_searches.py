@@ -43,15 +43,15 @@ async def run_demo() -> list[str]:
             lines.append(f"{method} {path}" + (f"  {json.dumps(body)}" if body else ""))
             return response.json()
 
-        async def show_new(search_id: int) -> list[int]:
+        async def show_new(search_id: int) -> list[str]:
             page = await call("GET", f"/saved-searches/{search_id}/new")
             lines.append(f"  {page['new_count']} new of {page['match_count']} matching")
             lines.extend(
                 f"  #{job['id']} {job['title']} | {job['company']} | {job['location']}"
                 for job in page["jobs"]
             )
-            ids: list[int] = page["job_ids"]
-            return ids
+            keys: list[str] = page["seen_keys"]
+            return keys
 
         async def capture(*extra: Job) -> None:
             async with app.state.session_factory() as session:
@@ -68,14 +68,14 @@ async def run_demo() -> list[str]:
             "/saved-searches",
             {"name": "Remote Python", "filters": {"q": "python", "remote": True}},
         )
-        lines.append(f"  same postings as GET {search['jobs_url']}")
+        lines.append(f"  same filters as GET {search['jobs_url']}")
         await show_new(search["id"])
         lines.append("# Reading marks nothing: ask again, get the same answer")
         shown = await show_new(search["id"])
-        result = await call("POST", f"/saved-searches/{search['id']}/seen", {"job_ids": shown[:1]})
+        seen_path = f"/saved-searches/{search['id']}/seen"
+        result = await call("POST", seen_path, {"seen_keys": shown[:1]})
         lines.append(f"  acknowledged {result['acknowledged']}; the other one stays new")
-        await show_new(search["id"])
-        await call("POST", f"/saved-searches/{search['id']}/seen", {"job_ids": shown})
+        await call("POST", seen_path, {"seen_keys": await show_new(search["id"])})
 
         await capture()
         lines.append(f"# Noon run captured the same {len(DEMO_JOBS)} jobs again")

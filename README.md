@@ -244,14 +244,15 @@ you name:
 ```bash
 curl -sS localhost:8000/saved-searches -H 'content-type: application/json' \
   -d '{"name": "Remote Python", "filters": {"q": "python", "remote": true}}'
-curl -sS localhost:8000/saved-searches/1/new | jq '{job_ids}' > shown.json
+curl -sS localhost:8000/saved-searches/1/new | jq '{seen_keys}' > shown.json
 curl -sS localhost:8000/saved-searches/1/seen -H 'content-type: application/json' -d @shown.json
 ```
 
 ![Saved search demo: new jobs are listed until they are acknowledged](assets/demo/saved-searches.gif)
 
-[SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) defines what counts as new when
-jobs are updated, re-posted, merged or removed, and covers paging, the Atom feed and MCP.
+A job is hidden only if you acknowledged one with the same title, company and location.
+[SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) lists what that means when jobs
+are updated, re-posted or removed, and covers the Atom feed and MCP.
 
 For live data (not part of the offline demo), stop the seeded API and start it on a
 separate database with the worker enabled. Register a permitted public board and
@@ -417,7 +418,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 - `GET /schedules/{id}` with the next five fires; `PATCH` / `DELETE /schedules/{id}`; `POST /schedules/{id}/pause` (note) / `resume` / `trigger`
 - `GET /schedules/{id}/history` fired / coalesced_misfire / triggered / buffered / skipped_overlap / paused / resumed; `GET /schedules/preview?cron=…&timezone=…` dry run
 - `POST /saved-searches` save `GET /jobs` filters under a name; `GET /saved-searches` overview with new-match counts; `GET` / `PATCH` / `DELETE /saved-searches/{id}`
-- `GET /saved-searches/{id}/new` matches not acknowledged yet (`limit`, `cursor`); `POST /saved-searches/{id}/seen` acknowledge `job_ids`; `GET /saved-searches/{id}/feed.atom`
+- `GET /saved-searches/{id}/new` matches not acknowledged yet (`limit`); `POST /saved-searches/{id}/seen` acknowledge `seen_keys`; `GET /saved-searches/{id}/feed.atom`
 - `GET /health/live` and `GET /health/ready`
 
 MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` — see the
@@ -439,7 +440,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | [docs/guides/OFFER_WORKBENCH_GUIDE.md](docs/guides/OFFER_WORKBENCH_GUIDE.md) | Offer comparison workbench: 4-year vesting schedules, COL adjustment, weighted ranking, risk flags, Markdown & CSV exports |
 | [docs/guides/PAY_TRANSPARENCY_GUIDE.md](docs/guides/PAY_TRANSPARENCY_GUIDE.md) | Pay transparency: captured pay ranges, annualization, currency rules, salary filters and sort, exports, MCP |
 | [docs/guides/RUN_SCHEDULES_GUIDE.md](docs/guides/RUN_SCHEDULES_GUIDE.md) | Run schedules: interval / cron cadences, time zones and DST, overlap and misfire semantics, pause / resume / trigger, history, MCP |
-| [docs/guides/SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) | Saved searches: daily use, what counts as new, acknowledging, paging, Atom feed, MCP |
+| [docs/guides/SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) | Saved searches: daily use, what counts as new, acknowledging, Atom feed, MCP |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, run lifecycle, events |
 | [docs/API.md](docs/API.md) | HTTP API reference |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables and provider profiles |
