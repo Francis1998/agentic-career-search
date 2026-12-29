@@ -437,11 +437,13 @@ every alias of every skill is recognized as that skill.
 
 ## Limitations
 
-- **Most stored postings have titles only.** Today's adapters capture title, company,
-  location and URL, not the posting body, so for those jobs matching uses the title
+- **Most adapters store titles only.** They capture title, company, location and URL, not
+  the posting body, so for those jobs matching uses the title
   (`Staff Platform Engineer (Python, Kubernetes)` → platform engineering, python,
-  kubernetes). Postings whose `raw` carries `description`-like fields — the seeded demo jobs,
-  rows you import, or future adapters that keep the body — are matched on that text too.
+  kubernetes). The [`jsonld` adapter](../SUPPORTED_SOURCES.md) also keeps the description
+  (up to 10,000 characters of plain text in `raw.description`), and matching reads it.
+  Jobs captured before December 29, 2026 keep their title only until a new run captures
+  the posting again.
 - **Lexicon, not semantics.** A skill the lexicon does not know is invisible, and synonyms
   outside it do not match. English skill names only.
 - **Mentions, not requirements.** Every skill named in the posting counts the same,

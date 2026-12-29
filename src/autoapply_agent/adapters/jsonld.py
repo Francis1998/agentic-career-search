@@ -11,7 +11,10 @@ bespoke DOM scraper per provider.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections.abc import Iterable, Iterator
+from html import unescape
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -27,6 +30,14 @@ from autoapply_agent.services.compensation import (
 _JOB_POSTING_TYPE = "JobPosting"
 _TELECOMMUTE = "TELECOMMUTE"
 _ADDRESS_FIELDS = ("addressLocality", "addressRegion", "addressCountry")
+MAX_DESCRIPTION_CHARS = 10_000
+"""Characters of a posting's description kept in ``Job.raw["description"]``."""
+_MAX_DESCRIPTION_HTML_CHARS = 200_000
+_ESCAPED_TAG = re.compile(r"&(?:amp;)*lt;/?[a-z]", re.IGNORECASE)
+_BLOCK_TAGS = (
+    *("p", "br", "li", "ul", "ol", "div", "section", "article", "table", "tr", "td", "th"),
+    *("h1", "h2", "h3", "h4", "h5", "h6"),
+)
 
 
 class JsonLdAdapter(CareerSourceAdapter):
@@ -217,15 +228,55 @@ class JsonLdAdapter(CareerSourceAdapter):
 
         company = cls._extract_company(node.get("hiringOrganization")) or company_from_url(base_url)
 
+        raw: dict[str, object] = {"source": "jsonld"}
+        description = cls._extract_description(node.get("description"))
+        if description:
+            raw["description"] = description
+
         return JobCandidate(
             external_id=cls._extract_identifier(node.get("identifier")),
             title=title.strip(),
             location=location,
             company=company,
             url=cls._posting_url(base_url, node.get("url")),
-            raw={"source": "jsonld"},
+            raw=raw,
             compensation=cls._extract_compensation(node),
         )
+
+    @classmethod
+    def _extract_description(cls, value: object) -> str:
+        """Reduce a posting's description to bounded plain text.
+
+        Resume matching and the skill-demand report read this text. HTML is dropped, one
+        line is kept per paragraph or list item, and characters that JSON responses or
+        PostgreSQL cannot carry (control characters, unpaired surrogates) are removed.
+
+        Args:
+            value: Raw ``description`` value: text or a list of texts, often HTML.
+
+        Returns:
+            At most ``MAX_DESCRIPTION_CHARS`` characters, or an empty string.
+        """
+
+        markup = "\n".join(cls._texts(value))[:_MAX_DESCRIPTION_HTML_CHARS]
+        for _ in range(3):  # Boards escape the HTML once, sometimes twice.
+            if not _ESCAPED_TAG.search(markup):
+                break
+            markup = unescape(markup)
+        soup = BeautifulSoup(f"<div>{markup}</div>", "html.parser")
+        for hidden in soup(["script", "style"]):
+            hidden.decompose()
+        for block in soup(_BLOCK_TAGS):
+            block.insert_before("\n")
+            block.append("\n")
+        text = soup.get_text()
+        printable = "".join(
+            char
+            for char in text
+            if char.isspace() or unicodedata.category(char) not in ("Cc", "Cs")
+        )
+        lines = (" ".join(line.split()) for line in printable.split("\n"))
+        return "\n".join(line for line in lines if line)[:MAX_DESCRIPTION_CHARS].rstrip()
 
     @staticmethod
     def _posting_url(base_url: str, value: object) -> str:

@@ -66,7 +66,7 @@ source on SQLite and fail with a 500 (`database is locked`).
 
 Shared filters: `q` (each term in title/company/location), `company`, `location`, `remote`, `min_score`, `source_config_id`, `run_id`, `created_after` (ISO-8601), `hours_old`, and the pay filters below. `/jobs` and `/jobs/export` also take `sort=newest|score|salary` and `dedupe=true|false`; the feed is always deduplicated. Without parameters `GET /jobs` still returns the 50 newest jobs. Semantics, recipes and security notes: [Job Search, Export & Atom Feed Guide](guides/JOB_SEARCH_EXPORT_GUIDE.md).
 
-Job payloads include deterministic `agent_decision` traces and optional `llm_enrichment` when provider enrichment is enabled.
+Job payloads include deterministic `agent_decision` traces and optional `llm_enrichment` when provider enrichment is enabled. Jobs from the `jsonld` adapter also carry `raw.description`, the posting's own text without HTML (at most 10,000 characters). It is text from a public web page: show it as text, not as markup or instructions.
 
 ### Pay filters and fields
 

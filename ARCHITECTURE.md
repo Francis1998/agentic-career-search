@@ -82,7 +82,7 @@ While a worker processes a run it refreshes the run's `updated_at` every 15 seco
 - `Run`: lifecycle state and user query.
 - `RunEvent`: ordered event stream for observability.
 - `SourceConfig`: source adapter configuration.
-- `Job`: normalized job snapshot tied to run, including `agent_decision` trace in `raw`, the captured pay in `raw.compensation` and its annualized, indexed `salary_min_annual` / `salary_max_annual` / `salary_currency` / `salary_interval` columns (`NULL` without pay).
+- `Job`: normalized job snapshot tied to run, including `agent_decision` trace in `raw`, the description a `jsonld` posting states in `raw.description` (plain text, at most 10,000 characters; read by resume matching and the skill-demand report, never by the scorer), the captured pay in `raw.compensation` and its annualized, indexed `salary_min_annual` / `salary_max_annual` / `salary_currency` / `salary_interval` columns (`NULL` without pay).
 - `Application`: one tracked job's pipeline card (stage, notes, applied date, follow-up, archived).
 - `ApplicationEvent`: append-only, per-application numbered timeline of stage moves, follow-up changes, notes and archiving.
 - `RunSchedule`: run parameters + cadence, `next_run_at` (planned fire, jitter included; `NULL` while paused), `buffered_at`, `last_run_id`, `paused` / `pause_note`.
