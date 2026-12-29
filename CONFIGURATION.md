@@ -79,6 +79,7 @@ LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=kimi
 KIMI_API_KEY=your_key_here
 KIMI_MODEL=kimi-k3.1-pro
+# KIMI_MODEL=kimi-k3.2-flash       # low cost; suits short summaries of many jobs
 KIMI_BASE_URL=https://api.moonshot.ai/v1
 ```
 
@@ -130,6 +131,7 @@ and Google's [Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-h
 | GPT-6.2 Astra (2026-11-17) | `OPENAI_MODEL=gpt-6.2-astra` | 1,050,000 (922,000 input) / 128,000 | $8 input, $0.40 cached input, $10 cache writes, $40 output | Superseded by `gpt-6.3-astra`; still served and accepted |
 | Gemini Helium (GA 2026-12-18, verified 2026-12-24) | `GEMINI_MODEL=gemini-helium` | 1,048,576 shared by input, thinking and output / 65,536 per synchronous request | $1.50 input, $7.50 output (including thinking), $0.075 implicit caching | `thinkingLevel: LOW` (Helium defaults to `high`), Google's default output limit, no sampling parameters; succeeds `gemini-4-hydrogen` at the same price |
 | Gemini 4 Neon (GA 2026-11-18) | `GEMINI_MODEL=gemini-4-neon` | 1,048,576 shared by input, thinking and output / 65,536 per synchronous request | $3 input, $15 output (including thinking), $0.15 implicit caching | `thinkingLevel: LOW` (Neon defaults to `high`), Google's default output limit, no sampling parameters |
+| Kimi K3.2 Flash (December 2026, verified 2026-12-29) | `KIMI_MODEL=kimi-k3.2-flash` | 1,048,576 / 131,072 by default | $0.30 input, $0.006 cached input, $1.20 output (including reasoning) | `reasoning_effort: low` (Flash defaults to `max`), 1,024 output tokens, no sampling parameters |
 
 - GPT-6.2 requests with more than 272K input tokens pay twice the input and cache rates
   and 1.5x the output rate for the whole request; an enrichment prompt is a few hundred
@@ -146,6 +148,10 @@ and Google's [Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-h
 - Gemini 4 Neon sits between Gemini Helium and Gemini 4 Carbon and is paid tier only:
   with a free-tier key, the request fails and enrichment falls back to deterministic-only
   output. Batch and Flex cost $1.50 / $7.50 per 1M tokens, Priority $5.40 / $27.
+- Kimi K3.2 Flash ([quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart),
+  [pricing](https://platform.kimi.ai/docs/pricing/chat)) is Moonshot's model for
+  high-volume, latency-sensitive work. Kimi K3.1 Pro stays the default: Moonshot
+  recommends it for complex tasks, and we have not compared their summaries.
 
 ## Model lifecycle (verified 2026-12-06)
 
