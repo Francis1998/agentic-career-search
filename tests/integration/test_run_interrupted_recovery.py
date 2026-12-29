@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -290,29 +291,35 @@ def test_cancelling_does_not_make_a_dead_worker_look_alive(sqlite_database_url: 
     assert asyncio.run(check()) == [RUN_ID]
 
 
+@pytest.mark.parametrize("failed_starts", [0, 1])
 def test_missed_fire_after_a_restart_is_not_skipped_for_the_interrupted_run(
-    sqlite_database_url: str, monkeypatch: MonkeyPatch
+    sqlite_database_url: str, monkeypatch: MonkeyPatch, failed_starts: int
 ) -> None:
-    """The first scheduler tick must come after the interrupted run was ended."""
+    """The first scheduler tick must come after a check that succeeded."""
 
     missed = timedelta(minutes=-5)
     asyncio.run(
         _leave_interrupted_run(sqlite_database_url, cancel_requested=False, next_fire=missed)
     )
 
+    failures = [ConnectionRefusedError("database is restarting")] * failed_starts
+
     async def slow_check(*args: Any, **kwargs: Any) -> list[str]:
         await asyncio.sleep(0.3)
+        if failures:
+            raise failures.pop()
         return await end_interrupted_runs(*args, **kwargs)
 
     monkeypatch.setattr(worker_module, "end_interrupted_runs", slow_check)
     settings = _settings(sqlite_database_url).model_copy(update={"enable_scheduler": True})
     history: list[dict[str, Any]] = []
-    with TestClient(create_app(settings)) as client:
-        for _ in range(60):
-            history = client.get("/schedules/1/history").json()
-            if history:
-                break
-            time.sleep(0.05)
+    for _ in range(failed_starts + 1):
+        with suppress(ConnectionRefusedError), TestClient(create_app(settings)) as client:
+            for _ in range(60):
+                history = client.get("/schedules/1/history").json()
+                if history:
+                    break
+                time.sleep(0.05)
 
     assert [event["kind"] for event in history] == ["fired"]
 

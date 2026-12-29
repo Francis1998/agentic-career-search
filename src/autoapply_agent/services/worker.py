@@ -75,16 +75,16 @@ class InProcessWorker:
         self._next_interrupted_check = 0.0
 
     async def start(self) -> None:
-        """Start worker polling task if not already running."""
+        """End interrupted runs, then start the polling task if it is not already running.
+
+        The scheduler starts after this, so it never skips a missed fire for a dead run.
+        A check that fails is raised: the app must not start its scheduler without it.
+        """
 
         if self._task is not None and not self._task.done():
             return
         self._stop_event.clear()
-        # Before the scheduler starts: a missed fire must not be skipped for a dead run.
-        try:
-            await self._end_interrupted_runs()
-        except Exception:
-            logger.exception("interrupted run check failed; the worker loop retries it")
+        await self._end_interrupted_runs()
         self._task = asyncio.create_task(self._run_loop(), name="autoapply-worker")
 
     async def stop(self) -> None:
