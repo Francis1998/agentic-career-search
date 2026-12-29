@@ -1,7 +1,7 @@
 """JobSpy-style search, filters and pagination over persisted jobs.
 
-``GET /jobs``, ``GET /jobs/export`` and ``GET /jobs/feed.atom`` all build their
-queries here, so every surface applies exactly the same filter semantics.
+``GET /jobs``, ``GET /jobs/export``, ``GET /jobs/feed.atom`` and saved searches all build
+their queries here, so every surface applies exactly the same filter semantics.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from sqlalchemy import ColumnElement, and_, func, not_, or_, select, true, tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Job
+from autoapply_agent.services.compensation import normalize_currency
 from autoapply_agent.services.cross_source_dedup import normalize_company, normalize_title
 
 REMOTE_LOCATION_KEYWORDS: tuple[str, ...] = (
@@ -185,6 +186,69 @@ def salary_filter_error(filters: JobSearchFilters) -> tuple[str, str] | None:
     ):
         return ("max_salary", "max_salary must be greater than or equal to min_salary")
     return None
+
+
+class JobFilterError(ValueError):
+    """A filter combination that cannot run; each surface reports it in its own shape.
+
+    Args:
+        parameter: Name of the filter to blame.
+        message: What is wrong with it.
+        kind: Machine-readable error type.
+    """
+
+    def __init__(self, parameter: str, message: str, *, kind: str = "value_error") -> None:
+        super().__init__(message)
+        self.parameter = parameter
+        self.message = message
+        self.kind = kind
+
+
+def resolve_filters(
+    *,
+    now: datetime,
+    created_after: datetime | None = None,
+    hours_old: int | None = None,
+    salary_currency: str | None = None,
+    **filters: Any,
+) -> JobSearchFilters:
+    """Turn the request parameters of ``GET /jobs`` into filters.
+
+    The single place that combines ``created_after`` with ``hours_old`` and checks the pay
+    filters, shared by the query string of ``GET /jobs`` and by saved searches.
+
+    Args:
+        now: Current time, the reference for ``hours_old``.
+        created_after: Capture-time lower bound.
+        hours_old: Capture-age upper bound in hours.
+        salary_currency: ISO 4217 code in any case.
+        **filters: The remaining :class:`JobSearchFilters` fields.
+
+    Returns:
+        Filters; ``created_after`` and ``hours_old`` combine into the later bound.
+
+    Raises:
+        JobFilterError: If ``created_after`` falls outside the UTC range, the currency is not
+            ISO 4217, a pay bound comes without a currency or the pay bounds are reversed.
+    """
+
+    try:
+        window_start = capture_window_start(created_after, hours_old, now=now)
+    except OverflowError as exc:
+        # Only ``created_after`` can overflow: ``hours_old`` is bounded to one year.
+        raise JobFilterError(
+            "created_after",
+            "Datetime is outside the supported UTC range",
+            kind="datetime_utc_range",
+        ) from exc
+    currency = normalize_currency(salary_currency)
+    if salary_currency is not None and currency is None:
+        raise JobFilterError("salary_currency", "Unknown ISO 4217 currency code")
+    resolved = JobSearchFilters(created_after=window_start, salary_currency=currency, **filters)
+    problem = salary_filter_error(resolved)
+    if problem is not None:
+        raise JobFilterError(*problem)
+    return resolved
 
 
 def is_remote_location(location: str | None) -> bool:

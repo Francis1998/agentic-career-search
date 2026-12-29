@@ -17,13 +17,13 @@ from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import SQLITE_MAX_INTEGER, Job
 from autoapply_agent.schemas.jobs import JobRead
-from autoapply_agent.services.compensation import normalize_currency
 from autoapply_agent.services.job_export import iter_csv, iter_jsonl, render_atom_feed
 from autoapply_agent.services.job_search import (
+    JobFilterError,
     JobSearchFilters,
     JobSort,
-    capture_window_start,
     iter_jobs,
+    resolve_filters,
     salary_filter_error,
     search_jobs,
 )
@@ -148,40 +148,38 @@ def get_job_search_filters(
     """
 
     try:
-        window_start = capture_window_start(created_after, hours_old, now=utc_now())
-    except OverflowError as exc:
-        # Only ``created_after`` can overflow: ``hours_old`` is bounded to one year.
+        return resolve_filters(
+            now=utc_now(),
+            q=q,
+            company=company,
+            location=location,
+            remote=remote,
+            min_score=min_score,
+            source_config_id=source_config_id,
+            run_id=run_id,
+            created_after=created_after,
+            hours_old=hours_old,
+            min_salary=min_salary,
+            max_salary=max_salary,
+            salary_currency=salary_currency,
+            has_salary=has_salary,
+        )
+    except JobFilterError as exc:
+        given = {
+            "created_after": created_after.isoformat() if created_after else None,
+            "salary_currency": salary_currency,
+            "max_salary": max_salary,
+        }
         raise RequestValidationError(
             [
                 {
-                    "type": "datetime_utc_range",
-                    "loc": ("query", "created_after"),
-                    "msg": "Datetime is outside the supported UTC range",
-                    "input": created_after.isoformat() if created_after else None,
+                    "type": exc.kind,
+                    "loc": ("query", exc.parameter),
+                    "msg": exc.message,
+                    "input": given.get(exc.parameter),
                 }
             ]
         ) from exc
-    currency = normalize_currency(salary_currency)
-    if salary_currency is not None and currency is None:
-        raise _invalid_query("salary_currency", "Unknown ISO 4217 currency code", salary_currency)
-    filters = JobSearchFilters(
-        q=q,
-        company=company,
-        location=location,
-        remote=remote,
-        min_score=min_score,
-        source_config_id=source_config_id,
-        run_id=run_id,
-        created_after=window_start,
-        min_salary=min_salary,
-        max_salary=max_salary,
-        salary_currency=currency,
-        has_salary=has_salary,
-    )
-    problem = salary_filter_error(filters)
-    if problem is not None:
-        raise _invalid_query(*problem, getattr(filters, problem[0]))
-    return filters
 
 
 def get_sorted_job_search_filters(

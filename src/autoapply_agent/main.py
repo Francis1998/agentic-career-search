@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autoapply_agent.adapters.adp import AdpAdapter
@@ -127,6 +128,7 @@ from autoapply_agent.adapters.workintheopen import WorkintheopenAdapter
 from autoapply_agent.adapters.yello import YelloAdapter
 from autoapply_agent.adapters.ziprecruiter import ZiprecruiterAdapter
 from autoapply_agent.adapters.zoho_recruit import ZohoRecruitAdapter
+from autoapply_agent.api.errors import validation_error_response
 from autoapply_agent.api.routes_applications import router as applications_router
 from autoapply_agent.api.routes_contacts import router as contacts_router
 from autoapply_agent.api.routes_health import router as health_router
@@ -135,6 +137,7 @@ from autoapply_agent.api.routes_jobs import router as jobs_router
 from autoapply_agent.api.routes_match import router as match_router
 from autoapply_agent.api.routes_offers import router as offers_router
 from autoapply_agent.api.routes_runs import router as runs_router
+from autoapply_agent.api.routes_saved_searches import router as saved_searches_router
 from autoapply_agent.api.routes_schedules import router as schedules_router
 from autoapply_agent.api.routes_skills import router as skills_router
 from autoapply_agent.api.routes_source_configs import router as source_configs_router
@@ -170,6 +173,7 @@ def _create_api_router() -> APIRouter:
     router.include_router(interviews_router)
     router.include_router(contacts_router)
     router.include_router(schedules_router)
+    router.include_router(saved_searches_router)
     return router
 
 
@@ -352,6 +356,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=active_settings.app_name, version="0.1.0", lifespan=lifespan)
     app.include_router(_create_api_router())
+    app.add_exception_handler(RequestValidationError, validation_error_response)
     return app
 
 

@@ -16,13 +16,15 @@ Every tool reuses the services behind the HTTP API instead of re-implementing qu
   report behind ``GET /applications/analytics``);
 * :mod:`~autoapply_agent.services.schedules` for recurring discovery schedules (the
   queries behind ``GET /schedules`` and ``GET /schedules/{id}/history``);
+* :mod:`~autoapply_agent.services.saved_searches` for saved searches and what is new in them
+  (the queries behind ``GET /saved-searches`` and ``GET /saved-searches/{id}/new``);
 * :mod:`~autoapply_agent.services.interviews` and
   :mod:`~autoapply_agent.services.contacts` for interview rounds and the contacts book
   (the queries behind ``GET /interviews`` and ``GET /contacts``).
 
 No tool writes: none can start or cancel runs, edit source configs, track or move
 applications, schedule or change interviews, edit contacts, create, pause or trigger
-schedules, or apply to jobs.
+schedules, change saved searches or mark their matches as seen, or apply to jobs.
 Results carry ``structuredContent`` that conforms to each tool's ``outputSchema`` plus a
 short text rendering. Captured text (titles, companies, locations, rationale) comes from
 public career pages and is returned as data.
@@ -51,6 +53,7 @@ from autoapply_agent.db.models import (
     Run,
     RunSchedule,
     RunStatus,
+    SavedSearch,
     ScheduleEventKind,
     ScheduleKind,
     SourceConfig,
@@ -140,6 +143,15 @@ from autoapply_agent.services.resume_match import (
     RankedJob,
     ResumeProfile,
     rank_jobs,
+)
+from autoapply_agent.services.saved_searches import (
+    MAX_SEEN_KEYS,
+    SavedSearchNotFoundError,
+    SearchMatches,
+    get_saved_search,
+    iter_matches,
+    list_new_matches,
+    list_saved_searches,
 )
 from autoapply_agent.services.schedules import (
     DEFAULT_PREVIEW_COUNT,
@@ -1581,6 +1593,111 @@ async def _get_schedule(session: AsyncSession, arguments: dict[str, Any]) -> Too
 
 
 # ---------------------------------------------------------------------------
+# list_saved_searches / list_new_matches
+# ---------------------------------------------------------------------------
+
+
+def _saved_search_record(search: SavedSearch, matches: SearchMatches) -> dict[str, Any]:
+    """Serializable saved search with its current counts."""
+
+    return {
+        "id": search.id,
+        "name": search.name,
+        "filters": search.filters,
+        "match_count": len(matches.matching),
+        "new_count": len(matches.new),
+        "last_seen_at": _timestamp(search.last_seen_at),
+        "created_at": rfc3339(search.created_at),
+        "updated_at": rfc3339(search.updated_at),
+    }
+
+
+async def _list_saved_searches(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
+    """List saved searches with how many jobs match and how many are new."""
+
+    limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
+    offset = _int_argument(arguments, "offset", 0)
+    total, searches = await list_saved_searches(session, limit=limit, offset=offset)
+    records = [
+        _saved_search_record(search, matches)
+        async for search, matches in iter_matches(session, searches, now=utc_now())
+    ]
+    structured: dict[str, Any] = {
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "next_offset": _next_offset(offset, len(records), total),
+        "saved_searches": records,
+    }
+    if records:
+        noun = "saved search" if total == 1 else "saved searches"
+        lines = [f"{total} {noun}; showing {offset + 1}-{offset + len(records)}:"]
+        for record in records:
+            criteria = ", ".join(
+                f"{key}={str(value).lower() if isinstance(value, bool) else value}"
+                for key, value in record["filters"].items()
+            )
+            lines.append(
+                f"#{record['id']} {record['name']} · {record['new_count']} new of "
+                f"{record['match_count']} · {criteria or 'every job'}"
+            )
+        if structured["next_offset"] is not None:
+            lines.append(
+                f"More: call list_saved_searches again with offset={structured['next_offset']}."
+            )
+        summary = "\n".join(lines)
+    else:
+        summary = (
+            f"{total} saved searches; offset is past the end." if total else "No saved searches."
+        )
+    return ToolOutput(structured, summary, len(records))
+
+
+async def _list_new_matches(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
+    """List the matches of one saved search the user has not acknowledged yet."""
+
+    try:
+        search = await get_saved_search(session, int(arguments["saved_search_id"]))
+    except SavedSearchNotFoundError as exc:
+        raise ToolError(
+            "No saved search with this id. Use list_saved_searches to find ids.",
+            kind="not_found",
+        ) from exc
+    limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
+    page = await list_new_matches(session, search, limit=limit, now=utc_now())
+    jobs = [
+        {**_job_summary(job), "first_seen_at": rfc3339(match.first_seen)}
+        for job, match in page.items
+    ]
+    structured: dict[str, Any] = {
+        "saved_search_id": search.id,
+        "name": search.name,
+        "match_count": page.match_count,
+        "new_count": page.new_count,
+        "limit": limit,
+        "jobs": jobs,
+    }
+    lines = [
+        f"{search.name}: {page.new_count} new of {page.match_count} matching jobs; "
+        f"{len(jobs)} listed, newest first. Nothing was marked as seen."
+    ]
+    for job in jobs:
+        place = " · ".join(part for part in (job["company"], job["location"]) if part)
+        lines.append(
+            f"#{job['id']} {job['score']:.4f} {job['title']}"
+            + (f" — {place}" if place else "")
+            + _pay_suffix(job["pay"])
+        )
+    if page.new_count > len(jobs):
+        lines.append(
+            f"Not listed: {page.new_count - len(jobs)} more. They follow once the user "
+            f"acknowledges these; GET /saved-searches/{search.id}/new lists up to "
+            f"{MAX_SEEN_KEYS} at once."
+        )
+    return ToolOutput(structured, "\n".join(lines), len(jobs))
+
+
+# ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
@@ -2736,6 +2853,57 @@ _GET_SCHEDULE_OUTPUT: dict[str, Any] = _closed_object(
     }
 )
 
+_LIST_SAVED_SEARCHES_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": dict(_PAGE_ARGUMENTS),
+    "additionalProperties": False,
+}
+_LIST_SAVED_SEARCHES_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        **_PAGE_FIELDS,
+        "saved_searches": {
+            "type": "array",
+            "items": _closed_object(
+                {
+                    "id": {"type": "integer"},
+                    "name": _STRING,
+                    "filters": {
+                        "type": "object",
+                        "description": "The search_jobs filters that were set.",
+                    },
+                    "match_count": _COUNT,
+                    "new_count": _COUNT,
+                    "last_seen_at": _NULLABLE_TIMESTAMP,
+                    "created_at": _TIMESTAMP,
+                    "updated_at": _TIMESTAMP,
+                }
+            ),
+        },
+    }
+)
+_LIST_NEW_MATCHES_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "saved_search_id": {
+            **_ID_ARGUMENT,
+            "description": "Saved search id from list_saved_searches.",
+        },
+        "limit": _PAGE_ARGUMENTS["limit"],
+    },
+    "required": ["saved_search_id"],
+    "additionalProperties": False,
+}
+_LIST_NEW_MATCHES_OUTPUT: dict[str, Any] = _closed_object(
+    {
+        "saved_search_id": {"type": "integer"},
+        "name": _STRING,
+        "match_count": _COUNT,
+        "new_count": _COUNT,
+        "limit": _COUNT,
+        "jobs": {"type": "array", "items": _closed_object(_JOB_SUMMARY_PROPERTIES)},
+    }
+)
+
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         name="application_analytics",
@@ -2872,6 +3040,20 @@ TOOLS: tuple[ToolSpec, ...] = (
         handler=_list_interviews,
     ),
     ToolSpec(
+        name="list_new_matches",
+        title="List new matches of a saved search",
+        description=(
+            "List the jobs that match one saved search and that the user has not acknowledged "
+            "yet (GET /saved-searches/{id}/new): distinct jobs, newest first, with the number "
+            f"of new and of all matches; limit (max {MAX_PAGE_SIZE}), no paging. "
+            "Read-only: calling it never marks a job as seen, so the same jobs are returned "
+            "until the user acknowledges them through the HTTP API."
+        ),
+        input_schema=_LIST_NEW_MATCHES_INPUT,
+        output_schema=_LIST_NEW_MATCHES_OUTPUT,
+        handler=_list_new_matches,
+    ),
+    ToolSpec(
         name="list_runs",
         title="List discovery runs",
         description=(
@@ -2881,6 +3063,19 @@ TOOLS: tuple[ToolSpec, ...] = (
         input_schema=_LIST_RUNS_INPUT,
         output_schema=_LIST_RUNS_OUTPUT,
         handler=_list_runs,
+    ),
+    ToolSpec(
+        name="list_saved_searches",
+        title="List saved searches",
+        description=(
+            "List the user's saved searches (GET /saved-searches): name, the search_jobs "
+            "filters each one stores, how many distinct jobs match right now and how many "
+            f"of them are new to the user; limit (max {MAX_PAGE_SIZE}) and offset. Read-only: "
+            "saved searches are created, edited and deleted through the HTTP API."
+        ),
+        input_schema=_LIST_SAVED_SEARCHES_INPUT,
+        output_schema=_LIST_SAVED_SEARCHES_OUTPUT,
+        handler=_list_saved_searches,
     ),
     ToolSpec(
         name="list_schedules",

@@ -273,6 +273,7 @@ def render_atom_feed(
     self_url: str,
     fallback_link: Callable[[Job], str],
     generated_at: datetime,
+    track_captures: bool = False,
 ) -> bytes:
     """Render jobs as an Atom 1.0 (RFC 4287) feed document.
 
@@ -284,6 +285,8 @@ def render_atom_feed(
         self_url: URL the feed was requested from (``rel="self"``).
         fallback_link: Link for jobs whose URL is not ``http(s)``.
         generated_at: Feed ``updated`` value when there are no entries.
+        track_captures: For a feed that can change without a new posting. The feed is
+            ``updated`` at ``generated_at``, and an entry when the capture it shows was made.
 
     Returns:
         UTF-8 encoded XML document.
@@ -292,8 +295,11 @@ def render_atom_feed(
     feed = ET.Element("feed", {"xmlns": ATOM_NAMESPACE})
     _add_text(feed, "id", feed_id)
     _add_text(feed, "title", title)
-    updated = max((posting.first_seen for _, posting in entries), default=as_utc(generated_at))
-    _add_text(feed, "updated", rfc3339(updated))
+    if track_captures:
+        _add_text(feed, "updated", rfc3339_exact(generated_at))
+    else:
+        updated = max((posting.first_seen for _, posting in entries), default=as_utc(generated_at))
+        _add_text(feed, "updated", rfc3339(updated))
     ET.SubElement(
         feed,
         "link",
@@ -311,9 +317,9 @@ def render_atom_feed(
         ET.SubElement(
             entry, "link", {"rel": "alternate", "type": "text/html", "href": _xml_text(link)}
         )
-        first_seen = rfc3339(posting.first_seen)
-        _add_text(entry, "published", first_seen)
-        _add_text(entry, "updated", first_seen)
+        _add_text(entry, "published", rfc3339(posting.first_seen))
+        shown_at = rfc3339_exact(job.created_at) if track_captures else rfc3339(posting.first_seen)
+        _add_text(entry, "updated", shown_at)
         _add_text(entry, "summary", entry_summary(job))
 
     return ET.tostring(feed, encoding="utf-8", xml_declaration=True)
