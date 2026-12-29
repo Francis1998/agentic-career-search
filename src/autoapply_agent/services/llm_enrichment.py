@@ -143,8 +143,11 @@ class LLMEnrichmentService:
             response = await client.post(endpoint, params={"key": api_key}, json=payload)
             response.raise_for_status()
             body = response.json()
-        candidates = body["candidates"]
-        parts = candidates[0]["content"]["parts"]
+        candidate = body["candidates"][0]
+        # Text can precede a stop such as MAX_TOKENS or SAFETY; only STOP completes it.
+        if candidate.get("finishReason", "STOP") != "STOP":
+            return None
+        parts = candidate["content"]["parts"]
         summary = self._extract_text_from_parts(parts)
         if not summary:
             return None
@@ -243,8 +246,11 @@ class LLMEnrichmentService:
             response = await client.post(endpoint, headers=headers, json=payload)
             response.raise_for_status()
             body = response.json()
-        choice = body["choices"][0]["message"]["content"]
-        summary = self._normalize_text(choice)
+        choice = body["choices"][0]
+        # Gateways can omit the reason; a cut-off or filtered reply reports another one.
+        if choice.get("finish_reason", "stop") != "stop":
+            return None
+        summary = self._normalize_text(choice["message"]["content"])
         if not summary:
             return None
         return LLMEnrichmentResult(provider=provider, model=model, summary=summary)
