@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
 from autoapply_agent.adapters.jsonld import JsonLdAdapter
+from autoapply_agent.db.models import Job
+from autoapply_agent.schemas.jobs import JobRead
 from autoapply_agent.services.job_search import is_remote_location
+from autoapply_agent.services.resume_match import job_match_text
+from autoapply_agent.services.skill_extraction import extract_skills
 
 if TYPE_CHECKING:
     from _pytest.capture import CaptureFixture
@@ -746,3 +751,57 @@ def test_jsonld_oversized_base_salary_leaves_pay_null_and_keeps_the_job() -> Non
     (job,) = adapter._parse_html("https://acme.example.com", page, 10)
 
     assert job.compensation is None
+
+
+def _description_of(value: object) -> object:
+    """Return the ``raw`` description of one posting whose ``description`` is ``value``."""
+
+    posting = {"@type": "JobPosting", "title": "Platform Engineer", "description": value}
+    html = f'<script type="application/ld+json">{json.dumps(posting)}</script>'
+    [job] = JsonLdAdapter(user_agent="test-agent")._parse_html(
+        "https://acme.example.com/careers", html, max_jobs=5
+    )
+    assert job.raw is not None and job.raw["source"] == "jsonld"
+    return job.raw.get("description")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (
+            "<p>Run <b>Kubernetes</b> clusters.</p><ul><li>Python</li><li>Terraform</li></ul>",
+            "Run Kubernetes clusters.\nPython\nTerraform",
+        ),
+        ("&lt;p&gt;R&amp;amp;D in Go&lt;/p&gt;", "R&D in Go"),
+        (["Python", " ", "Kafka"], "Python\nKafka"),
+        ("Python\tand\r\nKafka\u0000\ud83d", "Python and\nKafka"),
+        ("x" * 20_000, "x" * 10_000),
+        ("<p> </p>", None),
+        ({"text": "Python"}, None),
+        (None, None),
+    ],
+    ids=["html", "escaped", "list", "control", "long", "blank", "object", "absent"],
+)
+def test_jsonld_keeps_a_bounded_plain_text_description(value: object, expected: object) -> None:
+    """The posting's own text is kept for matching; an unusable one adds no key."""
+
+    assert _description_of(value) == expected
+
+
+def test_captured_description_reaches_skill_matching_and_the_api() -> None:
+    """Skills named only in the body are found, and the stored job can be served as JSON."""
+
+    raw = {"description": _description_of("<li>Kubernetes and Terraform \ud83d</li>")}
+    job = Job(
+        id=1,
+        run_id="r",
+        title="Platform Engineer",
+        url="https://acme.example.com/jobs/1",
+        score=0.5,
+        plan_steps=[],
+        raw=raw,
+        created_at=datetime(2026, 12, 29, tzinfo=UTC),
+    )
+
+    assert {"kubernetes", "terraform"} <= set(extract_skills(job_match_text(job)))
+    assert "Kubernetes and Terraform" in JobRead.model_validate(job).model_dump_json()

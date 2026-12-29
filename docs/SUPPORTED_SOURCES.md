@@ -142,6 +142,21 @@ a bespoke scraper. It understands bare objects, arrays, `@graph`/`ItemList`
 containers, `TELECOMMUTE` remote roles, and `PropertyValue` identifiers, and it
 skips malformed blocks instead of failing the whole page.
 
+It is also the one adapter that keeps the posting's `description`. The text is stored
+in `raw.description` without HTML, one line per paragraph or list item, and cut at
+10,000 characters. [Resume matching](guides/RESUME_JOB_MATCH_GUIDE.md) and the
+[skill-demand report](guides/SKILL_DEMAND_GUIDE.md) then find skills that the title does
+not name. The score and priority tier of a job do not use it.
+
+![Kept descriptions: a real terminal session over a fictional board](../assets/demo/job-descriptions.gif)
+
+*Recorded from `python scripts/demo_job_descriptions.py`, which needs no network. The text is in
+[JOB_DESCRIPTIONS_DEMO_TRANSCRIPT.txt](guides/JOB_DESCRIPTIONS_DEMO_TRANSCRIPT.txt).*
+
+On that three-job board the titles alone name four different skills. With the
+descriptions the report finds nine, among them FastAPI, PostgreSQL, Kubernetes, React and
+TypeScript.
+
 The posting `url` can be text, an IRI reference (`{"@id": "/jobs/42"}`), or an array
 of these. Relative links resolve against the board page; the first usable HTTP(S) link
 identifies the posting. Absolute and scheme-relative (`//host/path`) links must supply

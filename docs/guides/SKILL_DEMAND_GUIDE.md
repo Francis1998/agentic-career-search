@@ -13,11 +13,12 @@ Both only read the database. They use no LLM and no network, and the resume is n
 *A real session over 25 synthetic jobs. The full text is in
 [SKILL_DEMAND_DEMO_TRANSCRIPT.txt](SKILL_DEMAND_DEMO_TRANSCRIPT.txt).*
 
-> **Read this first.** The source adapters in this repository store a posting's title, company,
-> location, link and stated pay, but not its description. For jobs captured by a normal run the
-> report therefore reads titles only, and most skills are undercounted. The response tells you
-> how many jobs that affects (`jobs_without_description`). Descriptions are used when a job's
-> `raw` data has them, as in the demo data or in rows you insert yourself.
+> **Read this first.** Only the `jsonld` source adapter keeps a posting's description. The other
+> adapters read list pages and store the title, company, location and link, so for their jobs the
+> report reads titles only and undercounts most skills. The response tells you how many jobs that
+> affects (`jobs_without_description`), and `described_only=true` leaves them out. If a career
+> site publishes schema.org `JobPosting` data, register it with
+> [`source_type: "jsonld"`](../SUPPORTED_SOURCES.md) to get descriptions.
 
 ## Contents
 
@@ -222,7 +223,7 @@ Use it to decide what to look at next in your own search. Do not quote it as a m
 
 ## Limits
 
-- Jobs captured by the current adapters have no description; see the note at the top.
+- Jobs captured by adapters other than `jsonld` have no description; see the note at the top.
 - The lexicon is English and fixed. A skill it does not know is invisible.
 - At most 5,000 jobs are read. When more match, `scan_limit_reached` is `true` and `notes` says
   how many matched. A full scan with 4,000-character descriptions took about 1.8 seconds on an

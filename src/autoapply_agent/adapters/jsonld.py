@@ -11,6 +11,7 @@ bespoke DOM scraper per provider.
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Iterable, Iterator
 from urllib.parse import urljoin, urlsplit
 
@@ -22,11 +23,14 @@ from autoapply_agent.services.compensation import (
     Compensation,
     compensation_from_monetary_amount,
     compensation_from_text,
+    plain_text,
 )
 
 _JOB_POSTING_TYPE = "JobPosting"
 _TELECOMMUTE = "TELECOMMUTE"
 _ADDRESS_FIELDS = ("addressLocality", "addressRegion", "addressCountry")
+MAX_DESCRIPTION_CHARS = 10_000
+"""Characters of a posting's description kept in ``Job.raw["description"]``."""
 
 
 class JsonLdAdapter(CareerSourceAdapter):
@@ -217,15 +221,44 @@ class JsonLdAdapter(CareerSourceAdapter):
 
         company = cls._extract_company(node.get("hiringOrganization")) or company_from_url(base_url)
 
+        raw: dict[str, object] = {"source": "jsonld"}
+        description = cls._extract_description(node.get("description"))
+        if description:
+            raw["description"] = description
+
         return JobCandidate(
             external_id=cls._extract_identifier(node.get("identifier")),
             title=title.strip(),
             location=location,
             company=company,
             url=cls._posting_url(base_url, node.get("url")),
-            raw={"source": "jsonld"},
+            raw=raw,
             compensation=cls._extract_compensation(node),
         )
+
+    @classmethod
+    def _extract_description(cls, value: object) -> str:
+        """Reduce a posting's description to bounded plain text.
+
+        Resume matching and the skill-demand report read this text. HTML is dropped, one
+        line is kept per paragraph or list item, and characters that JSON responses or
+        PostgreSQL cannot carry (control characters, unpaired surrogates) are removed.
+
+        Args:
+            value: Raw ``description`` value: text or a list of texts, often HTML.
+
+        Returns:
+            At most ``MAX_DESCRIPTION_CHARS`` characters, or an empty string.
+        """
+
+        text = plain_text("\n".join(cls._texts(value)))
+        printable = "".join(
+            char
+            for char in text
+            if char.isspace() or unicodedata.category(char) not in ("Cc", "Cs")
+        )
+        lines = (" ".join(line.split()) for line in printable.split("\n"))
+        return "\n".join(line for line in lines if line)[:MAX_DESCRIPTION_CHARS].rstrip()
 
     @staticmethod
     def _posting_url(base_url: str, value: object) -> str:

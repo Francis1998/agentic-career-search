@@ -1,0 +1,25 @@
+$ uv run --offline --frozen python scripts/demo_job_descriptions.py
+POST /runs (JSON-LD board with 3 fictional postings)
+  run completed
+GET /jobs?sort=score
+  Senior Python Platform Engineer
+    Python, FastAPI and PostgreSQL services for the robot fleet platform.
+  Staff Data Engineer (Python)
+    Batch and streaming pipelines in Python on Kubernetes.
+  Frontend Engineer
+    TypeScript and React for the reporting dashboard.
+GET /jobs/skills
+  jobs without a description: 0
+  2 of 3  python
+  1 of 3  data engineering
+  1 of 3  fastapi
+  1 of 3  frontend development
+  1 of 3  kubernetes
+  1 of 3  platform engineering
+  1 of 3  postgresql
+  1 of 3  react
+  1 of 3  typescript
+POST /jobs/match  resume_text: "Python, FastAPI, PostgreSQL and React"
+  0.75  Senior Python Platform Engineer — Matches 3 of 4 skills in this posting: python, fastapi, postgresql. Missing: platform engineering.
+  0.33  Staff Data Engineer (Python) — Matches 1 of 3 skills in this posting: python. Missing: data engineering, kubernetes.
+  0.33  Frontend Engineer — Matches 1 of 3 skills in this posting: react. Missing: frontend development, typescript.

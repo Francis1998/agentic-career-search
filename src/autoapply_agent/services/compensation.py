@@ -554,7 +554,7 @@ def _token(match: re.Match[str]) -> _Token | None:
     return _Token(match.start(), match.end(), value, bool(match.group("k")), currency)
 
 
-def _plain_text(text: str) -> str:
+def plain_text(text: str) -> str:
     """Description as plain text: tags dropped (block tags end a clause), entities decoded."""
 
     decoded = html.unescape(text[: MAX_TEXT_CHARS * 2])
@@ -720,7 +720,7 @@ def compensation_from_text(text: str | None) -> Compensation | None:
 
     if not text:
         return None
-    plain = _plain_text(text)
+    plain = plain_text(text)
     tokens = [token for token in map(_token, _AMOUNT.finditer(plain)) if token is not None]
     accepted = [
         found
