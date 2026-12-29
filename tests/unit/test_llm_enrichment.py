@@ -154,11 +154,17 @@ _OPENAI_REPLY: dict[str, object] = {
 }
 
 
-def test_kimi_k3_requests_omit_fixed_sampling_parameters(monkeypatch: MonkeyPatch) -> None:
-    """K3-series Kimi models reject any temperature but 1.0: never send sampling params."""
+@pytest.mark.parametrize("model", ["kimi-k3.1-pro", "kimi-k3.2-flash"])
+def test_kimi_k3_requests_omit_fixed_sampling_parameters(
+    monkeypatch: MonkeyPatch, model: str
+) -> None:
+    """K3-series Kimi models reject any temperature but 1.0: never send sampling params.
+
+    They all reason at ``max`` unless told otherwise, so each request asks for ``low``.
+    """
 
     captured = _capture_requests(monkeypatch, _OPENAI_REPLY)
-    settings = Settings(LLM_PROVIDER="kimi", KIMI_API_KEY="test-key", KIMI_MODEL="kimi-k3.1-pro")
+    settings = Settings(LLM_PROVIDER="kimi", KIMI_API_KEY="test-key", KIMI_MODEL=model)
 
     result = _enrich(settings)
 

@@ -306,7 +306,8 @@ Model names verified against official documentation on **2026-12-22 PT**:
 [Gemini 4 Carbon](https://aistudio.google.com/docs/models/gemini-4-carbon) and
 [Neon](https://aistudio.google.com/docs/models/gemini-4-neon), and
 [Kimi K3.1 Pro](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing);
-[Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium) on **2026-12-24 PT**.
+[Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium) on **2026-12-24 PT**;
+[Kimi K3.2 Flash](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart) on **2026-12-29 PT**.
 These are configurable choices, not live compatibility checks. The table shows the
 implemented adapters and their defaults. The application agenda uses none of them.
 
@@ -342,7 +343,11 @@ implemented adapters and their defaults. The application agenda uses none of the
   [`gemini-4-carbon`](https://aistudio.google.com/docs/models/gemini-4-carbon) (strongest
   reasoning; paid tier only; $4 / $20 per 1M tokens since its introductory price ended on
   2026-11-30).
-- Kimi: `kimi-k3.1-pro-highspeed` (same intelligence, about 2-3x the speed).
+- Kimi: [`kimi-k3.2-flash`](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart)
+  (December 2026; $0.30 / $1.20 per 1M input / output tokens, against $2 / $10 for
+  K3.1 Pro; a good fit for short summaries of many jobs, see
+  [the example](CONFIGURATION.md#llm-enrichment-enabled-kimi-example)) and
+  `kimi-k3.1-pro-highspeed` (same intelligence, about 2-3x the speed).
   Kimi K2 models are retiring by the end of December 2026 and closed to new users on
   2026-10-31 ([Moonshot](https://platform.kimi.ai/docs/models)).
 - Lifecycle: Gemini 4 Argon (`gemini-4-argon`) is deprecated since 2026-12-01; from
