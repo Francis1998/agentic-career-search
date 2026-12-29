@@ -41,11 +41,10 @@ def upgrade() -> None:
     op.create_table(
         "saved_search_seen",
         sa.Column("saved_search_id", sa.Integer(), nullable=False),
-        sa.Column("job_id", sa.Integer(), nullable=False),
+        sa.Column("seen_key", sa.String(length=32), nullable=False),
         sa.Column("seen_at", sa.DateTime(timezone=True), nullable=False),
-        sa.ForeignKeyConstraint(["job_id"], ["jobs.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["saved_search_id"], ["saved_searches.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("saved_search_id", "job_id"),
+        sa.PrimaryKeyConstraint("saved_search_id", "seen_key"),
         if_not_exists=True,
     )
 

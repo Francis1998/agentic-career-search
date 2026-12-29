@@ -403,55 +403,19 @@ def _after(job: Job, sort: JobSort) -> ColumnElement[bool]:
     return tuple_(Job.created_at, Job.id) < (job.created_at, job.id)
 
 
-class PostingIndex:
-    """Groups stored jobs into distinct postings, whatever the filters are.
-
-    Feed it every stored job in capture order (``created_at``, then ``id``). A job joins the
-    posting of an earlier job with the same URL (case-insensitive) or the same
-    :func:`posting_key`; when the two lookups find different postings, the one first seen
-    earlier wins. A job's posting depends only on earlier captures, so it never changes as
-    new captures arrive.
-    """
-
-    def __init__(self) -> None:
-        self._by_url: dict[str, PostingIdentity] = {}
-        self._by_key: dict[str, PostingIdentity] = {}
-        self._order: dict[PostingIdentity, int] = {}
-
-    def add(
-        self,
-        *,
-        url: str,
-        title: str,
-        company: str | None,
-        location: str | None,
-        created_at: datetime,
-    ) -> PostingIdentity:
-        """Assign the next job in capture order to its posting."""
-
-        url_key = url.strip().lower()
-        key = posting_key(title, company, location)
-        lookups = (self._by_url.get(url_key), self._by_key.get(key))
-        known = [found for found in lookups if found is not None]
-        if known:
-            identity = min(known, key=self._order.__getitem__)
-        else:
-            identity = PostingIdentity(url=url, first_seen=as_utc(created_at))
-            self._order[identity] = len(self._order)
-        self._by_url.setdefault(url_key, identity)
-        self._by_key.setdefault(key, identity)
-        return identity
-
-
 async def _distinct_postings(
     session: AsyncSession, filters: JobSearchFilters
 ) -> list[tuple[int, PostingIdentity]]:
     """Collapse matching jobs into distinct postings, in the requested order.
 
-    Identity ignores the filters (see :class:`PostingIndex`). The filters only decide
-    which postings match and which capture represents each one (the first matching
-    capture), so a posting keeps its identity when, for example, ``hours_old`` drops its
-    oldest captures. Only narrow columns are loaded.
+    Identity ignores the filters: every stored job is visited in capture order
+    (``created_at``, then ``id``) and joins the posting of an earlier job with the
+    same URL (case-insensitive) or the same :func:`posting_key`; when the two lookups
+    find different postings, the one first seen earlier wins. A job's posting depends
+    only on earlier captures, so it never changes as new captures arrive. The filters
+    only decide which postings match and which capture represents each one (the first
+    matching capture), so a posting keeps its identity when, for example,
+    ``hours_old`` drops its oldest captures. Only narrow columns are loaded.
 
     Args:
         session: Active async DB session.
@@ -476,13 +440,23 @@ async def _distinct_postings(
         Job.created_at,
         matches,
     ).order_by(Job.created_at.asc(), Job.id.asc())
-    index = PostingIndex()
+    by_url: dict[str, PostingIdentity] = {}
+    by_key: dict[str, PostingIdentity] = {}
+    first_seen_order: dict[PostingIdentity, int] = {}
     representatives: dict[PostingIdentity, tuple[int, float, int | None]] = {}
-    for row in (await session.execute(statement)).all():
+    rows = (await session.execute(statement)).all()
+    for position, row in enumerate(rows):
         job_id, url, title, company, location, score, salary, created_at, matched = row
-        identity = index.add(
-            url=url, title=title, company=company, location=location, created_at=created_at
-        )
+        url_key = url.strip().lower()
+        key = posting_key(title, company, location)
+        known = [found for found in (by_url.get(url_key), by_key.get(key)) if found is not None]
+        if known:
+            identity = min(known, key=first_seen_order.__getitem__)
+        else:
+            identity = PostingIdentity(url=url, first_seen=as_utc(created_at))
+            first_seen_order[identity] = position
+        by_url.setdefault(url_key, identity)
+        by_key.setdefault(key, identity)
         if matched and identity not in representatives:
             representatives[identity] = (job_id, score, salary)
 

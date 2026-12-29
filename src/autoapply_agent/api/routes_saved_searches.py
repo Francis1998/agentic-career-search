@@ -9,7 +9,6 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
-from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,21 +26,20 @@ from autoapply_agent.schemas.saved_searches import (
     SeenRequest,
 )
 from autoapply_agent.services.job_export import render_atom_feed
-from autoapply_agent.services.job_search import search_jobs
+from autoapply_agent.services.job_search import PostingIdentity
 from autoapply_agent.services.saved_searches import (
     MAX_SAVED_SEARCHES,
-    MAX_SEEN_JOB_IDS,
-    NewMatchCursor,
+    MAX_SEEN_KEYS,
     SavedSearchLimitError,
     SavedSearchNotFoundError,
-    acknowledge_jobs,
+    acknowledge,
     create_saved_search,
     delete_saved_search,
     find_matches,
     get_saved_search,
     list_new_matches,
     list_saved_searches,
-    search_filters,
+    load_matches,
     update_saved_search,
 )
 
@@ -129,7 +127,7 @@ async def list_searches(
     offset: int = Query(default=0, ge=0, le=SQLITE_MAX_INTEGER),
     session: AsyncSession = Depends(get_session),
 ) -> list[SavedSearchRead]:
-    """Overview: saved searches with how many postings match and how many are new.
+    """Overview: saved searches with how many jobs match and how many are new.
 
     Oldest first, by id, so renaming or acknowledging never moves a search to another page.
     The number of saved searches is in the ``X-Total-Count`` header.
@@ -231,44 +229,26 @@ async def delete_search(
 @router.get("/{search_id}/new", response_model=NewMatchesRead, responses=_NOT_FOUND)
 async def get_new_matches(
     search_id: SearchId,
-    limit: int = Query(default=50, ge=1, le=MAX_SEEN_JOB_IDS),
-    cursor: str | None = Query(
-        default=None, max_length=64, description="next_cursor of the previous page."
-    ),
+    limit: int = Query(default=50, ge=1, le=MAX_SEEN_KEYS),
     session: AsyncSession = Depends(get_session),
 ) -> NewMatchesRead:
-    """List the postings that match and were not acknowledged yet, newest first.
+    """List the jobs that match and were not acknowledged yet, newest first.
 
-    Reading marks nothing: repeat the request and the same jobs come back until they are
-    sent to ``POST /saved-searches/{id}/seen``.
+    Reading marks nothing: repeat the request and the same jobs come back until their
+    ``seen_key`` is sent to ``POST /saved-searches/{id}/seen``. When ``new_count`` is larger
+    than the list, acknowledge the list and ask again to get the next jobs.
 
     Args:
         search_id: Saved search identifier.
-        limit: Page size.
-        cursor: Page token.
+        limit: Maximum number of jobs.
         session: Request-scoped async session.
 
     Returns:
-        One page of new matches with the ids to acknowledge.
+        The newest new matches with the keys to acknowledge.
     """
 
-    position = None
-    if cursor is not None:
-        try:
-            position = NewMatchCursor.decode(cursor)
-        except ValueError as exc:
-            raise RequestValidationError(
-                [
-                    {
-                        "type": "cursor_invalid",
-                        "loc": ("query", "cursor"),
-                        "msg": "Not a next_cursor value of this endpoint",
-                        "input": cursor,
-                    }
-                ]
-            ) from exc
     search = await _load(session, search_id)
-    page = await list_new_matches(session, search, limit=limit, cursor=position, now=utc_now())
+    page = await list_new_matches(session, search, limit=limit, now=utc_now())
     return NewMatchesRead.from_page(search, page)
 
 
@@ -278,21 +258,22 @@ async def mark_seen(
 ) -> SeenRead:
     """Acknowledge the jobs you were shown, so they stop being new for this search.
 
-    Send the ``job_ids`` of a ``GET /saved-searches/{id}/new`` page. Only these jobs (and the
-    other captures of the same postings) are marked. Repeating a call changes nothing, and
-    concurrent calls add up. Other saved searches are not affected.
+    Send the ``seen_keys`` of ``GET /saved-searches/{id}/new``. A key covers every capture with
+    the same title, company and location, and nothing else. Keys that match no job of this
+    search are returned in ``not_matching`` and not recorded. Repeating a call changes nothing,
+    and concurrent calls add up. Other saved searches are not affected.
 
     Args:
         search_id: Saved search identifier.
-        payload: Ids of the jobs shown.
+        payload: Keys of the jobs shown.
         session: Request-scoped async session.
 
     Returns:
-        How many were recorded now, earlier, or do not exist.
+        How many were recorded now or earlier, and the keys that do not match.
     """
 
     try:
-        result = await acknowledge_jobs(session, search_id, payload.job_ids, now=utc_now())
+        result = await acknowledge(session, search_id, payload.seen_keys, now=utc_now())
     except SavedSearchNotFoundError as exc:
         raise _not_found() from exc
     await session.commit()
@@ -314,11 +295,11 @@ async def search_feed(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> Response:
-    """Publish the newest postings of a saved search as an Atom 1.0 feed.
+    """Publish the newest matches of a saved search as an Atom 1.0 feed.
 
-    Entries are the ones ``GET /jobs/feed.atom`` has for the same filters, with the same ids.
-    Acknowledged postings stay in the feed: a feed reader keeps its own read state. The feed
-    URL and id survive renaming and editing the filters.
+    An entry's id is made from its ``seen_key``, so it never changes and a feed reader does not
+    show the job twice. Acknowledged jobs stay in the feed: a feed reader keeps its own read
+    state. The feed URL and id survive renaming and editing the filters.
 
     Args:
         request: Incoming request (self link, feed id and fallback entry links).
@@ -333,14 +314,19 @@ async def search_feed(
 
     search = await _load(session, search_id)
     now = utc_now()
-    page = await search_jobs(session, search_filters(search, now=now), limit=limit)
+    [matches] = await find_matches(session, [search], now=now)
+    # The renderer uses the posting URL only to derive the entry id.
+    entries = [
+        (job, PostingIdentity(url=f"urn:seen-key:{match.seen_key}", first_seen=match.first_seen))
+        for job, match in await load_matches(session, matches.matching[:limit])
+    ]
     canonical_url = str(request.url.replace(query="", fragment=""))
 
     def fallback_link(job: Job) -> str:
         return str(request.url_for("get_job", job_id=job.id))
 
     document = render_atom_feed(
-        [(job, page.postings[job.id]) for job in page.items],
+        entries,
         feed_id=f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, canonical_url)}",
         title=f"{settings.app_name}: {search.name}",
         self_url=str(request.url),

@@ -1,47 +1,49 @@
-"""Saved searches: named ``GET /jobs`` filters plus the jobs acknowledged for each.
+"""Saved searches: named ``GET /jobs`` filters plus what was acknowledged for each.
 
-A saved search matches exactly what ``GET /jobs?<filters>&dedupe=true`` returns: the same
+The filters mean what they mean for ``GET /jobs``: both use
 :func:`~autoapply_agent.services.job_search.resolve_filters` and
-:func:`~autoapply_agent.services.job_search.build_conditions` decide which jobs match, and the
-same :class:`~autoapply_agent.services.job_search.PostingIndex` groups the captures of one
-posting. "New" means that no capture of the posting has been acknowledged for this search.
+:func:`~autoapply_agent.services.job_search.build_conditions`.
 
-Acknowledgements are stored per job instead of as one "seen up to here" marker, because no
-single position is safe:
+What was acknowledged is remembered as a :func:`seen_key`, a digest of the title, company and
+location the user was shown. A job is hidden only if exactly that key was acknowledged for this
+search, so nothing that happens to other rows can hide it:
 
-* a job can be committed after another one with a later timestamp or id, so it would land
-  behind a marker that has already moved;
-* a posting first captured last week can start to match today (a later capture states pay,
-  or the filters were widened), and its first-seen position is behind the marker too.
+* there is no "seen up to here" position that a late commit or a back-dated capture could fall
+  behind;
+* no row id is stored, so deleting a copy changes nothing and a reused id inherits nothing;
+* postings are not linked through a shared URL, so a capture that mixes two of them cannot pass
+  the state of one on to the other.
 
-A set of acknowledged jobs only grows, so two clients can acknowledge in any order without
-undoing each other or covering a job neither of them was shown.
+When it is unclear whether two captures are the same job, their keys differ and the job is
+shown again.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
-from sqlalchemy import DateTime, case, delete, func, literal, select, update
+from sqlalchemy import DateTime, case, delete, func, insert, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Job, SavedSearch, SavedSearchSeen
 from autoapply_agent.services.job_search import (
     JobSearchFilters,
-    PostingIdentity,
-    PostingIndex,
     as_utc,
     build_conditions,
     load_jobs_in_order,
+    posting_key,
     resolve_filters,
 )
 
 MAX_SAVED_SEARCHES = 100
-MAX_SEEN_JOB_IDS = 500
+MAX_SEEN_KEYS = 500
+"""Largest page of new matches, and most keys one acknowledgement takes."""
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+SEEN_KEY_CHARS = 32
+SEEN_KEY_PATTERN = f"^[0-9a-f]{{{SEEN_KEY_CHARS}}}$"
 
 
 class SavedSearchNotFoundError(LookupError):
@@ -52,64 +54,73 @@ class SavedSearchLimitError(Exception):
     """The installation already keeps :data:`MAX_SAVED_SEARCHES` saved searches."""
 
 
+def seen_key(*, title: str, company: str | None, location: str | None, url: str) -> str:
+    """Identify what the user is shown: the job's normalized title, company and location.
+
+    :func:`~autoapply_agent.services.job_search.posting_key` ignores case, punctuation and
+    legal suffixes, so later captures and copies on other boards have the same key. If the
+    title, company or location is missing, the rest is too little to recognize a job by, and
+    the URL becomes part of the key.
+
+    Keys are stored, so a change to the normalization shows every acknowledged job once more.
+
+    Args:
+        title: Job title.
+        company: Company name, possibly missing.
+        location: Job location, possibly missing.
+        url: Job URL.
+
+    Returns:
+        :data:`SEEN_KEY_CHARS` lowercase hexadecimal characters.
+    """
+
+    identity = posting_key(title, company, location)
+    if not all(identity.split("|")):
+        identity = f"{identity}|{url.strip()}"
+    return hashlib.sha256(identity.encode()).hexdigest()[:SEEN_KEY_CHARS]
+
+
 @dataclass(slots=True, frozen=True)
-class NewMatchCursor:
-    """Position of one posting in the newest-first order, as an opaque page token."""
+class Match:
+    """One distinct job that matches a saved search.
 
-    first_seen: datetime
+    Attributes:
+        seen_key: Its :func:`seen_key`.
+        job_id: The first matching capture, which is the one to show.
+        first_seen: UTC time of the first capture with this key, whether it matches or not.
+    """
+
+    seen_key: str
     job_id: int
-
-    def encode(self) -> str:
-        """Return ``<first seen, microseconds since 1970>.<job id>``."""
-
-        return f"{(self.first_seen - _EPOCH) // timedelta(microseconds=1)}.{self.job_id}"
-
-    @classmethod
-    def decode(cls, token: str) -> NewMatchCursor:
-        """Parse a token made by :meth:`encode`.
-
-        Raises:
-            ValueError: If the token is malformed or out of range.
-        """
-
-        micros, separator, job_id = token.partition(".")
-        if not (separator and micros.isdecimal() and job_id.isdecimal()):
-            raise ValueError("malformed cursor")
-        try:
-            return cls(_EPOCH + timedelta(microseconds=int(micros)), int(job_id))
-        except OverflowError as exc:
-            raise ValueError("cursor out of range") from exc
+    first_seen: datetime
 
 
 @dataclass(slots=True, frozen=True)
 class SearchMatches:
-    """What one saved search matches right now.
+    """What one saved search matches right now, newest first.
 
     Attributes:
-        match_count: Distinct postings matching the filters.
-        new: ``(job id, posting)`` of every matching posting that was not acknowledged,
-            newest first; the job is the posting's first matching capture.
+        matching: Every distinct job that matches the filters.
+        new: Those that were not acknowledged.
     """
 
-    match_count: int
-    new: list[tuple[int, PostingIdentity]]
+    matching: list[Match]
+    new: list[Match]
 
 
 @dataclass(slots=True, frozen=True)
 class NewMatchesPage:
-    """One page of new matches.
+    """The newest new matches.
 
     Attributes:
-        match_count: Distinct postings matching the filters.
-        new_count: New ones among them, on every page.
-        items: Jobs on this page with their posting, newest first.
-        next_cursor: Token of the next page, or None on the last one.
+        match_count: Distinct jobs matching the filters.
+        new_count: New ones among them, including those beyond the limit.
+        items: Jobs to show with their match, newest first.
     """
 
     match_count: int
     new_count: int
-    items: list[tuple[Job, PostingIdentity]]
-    next_cursor: str | None
+    items: list[tuple[Job, Match]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -117,15 +128,15 @@ class SeenResult:
     """Outcome of one acknowledgement.
 
     Attributes:
-        acknowledged: Jobs recorded by this call.
-        already_acknowledged: Jobs an earlier call had recorded.
-        unknown_job_ids: Requested ids no stored job has.
+        acknowledged: Keys recorded by this call.
+        already_acknowledged: Keys an earlier call had recorded.
+        not_matching: Requested keys of no job that matches the search; not recorded.
         last_seen_at: Time of the latest acknowledgement of this search.
     """
 
     acknowledged: int
     already_acknowledged: int
-    unknown_job_ids: list[int]
+    not_matching: list[str]
     last_seen_at: datetime
 
 
@@ -199,21 +210,20 @@ async def create_saved_search(
         sqlalchemy.exc.IntegrityError: If the name is taken.
     """
 
+    # The limit is exact under concurrency. PostgreSQL: whoever locks the stored searches
+    # second waits for the first to commit and then counts its row. SQLite ignores the lock
+    # and serializes writers itself, from the insert on, so the count comes after it.
+    await session.execute(select(SavedSearch.id).order_by(SavedSearch.id).with_for_update())
     search = SavedSearch(name=name, filters=filters, created_at=now, updated_at=now)
     session.add(search)
     await session.flush()
-    # Counted after the insert: SQLite then holds the write lock, so the limit is exact.
     if (await session.scalar(select(func.count()).select_from(SavedSearch)) or 0) > (
         MAX_SAVED_SEARCHES
     ):
         raise SavedSearchLimitError
     if mark_existing_seen:
         [matches] = await find_matches(session, [search], now=now)
-        job_ids = [job_id for job_id, _ in matches.new]
-        for start in range(0, len(job_ids), MAX_SEEN_JOB_IDS):
-            await _record_seen(
-                session, search.id, job_ids[start : start + MAX_SEEN_JOB_IDS], now=now
-            )
+        await _record_seen(session, search.id, [match.seen_key for match in matches.new], now=now)
         search.last_seen_at = now
         await session.flush()
     return search
@@ -265,8 +275,9 @@ async def find_matches(
 ) -> list[SearchMatches]:
     """Evaluate saved searches against every stored job, without writing anything.
 
-    Postings are grouped once and shared by all ``searches``. Acknowledgements are read
-    first: one that is committed meanwhile makes a job show up once more, never disappear.
+    The keys of the stored jobs are computed once and shared by all ``searches``.
+    Acknowledgements are read first: one that is committed meanwhile makes a job show up once
+    more, never disappear.
 
     Args:
         session: Active async DB session.
@@ -279,122 +290,107 @@ async def find_matches(
 
     if not searches:
         return []
-    acknowledged: dict[int, list[tuple[int, datetime]]] = {search.id: [] for search in searches}
+    acknowledged: dict[int, set[str]] = {search.id: set() for search in searches}
     seen_rows = await session.execute(
-        select(
-            SavedSearchSeen.saved_search_id, SavedSearchSeen.job_id, SavedSearchSeen.seen_at
-        ).where(SavedSearchSeen.saved_search_id.in_(acknowledged))
+        select(SavedSearchSeen.saved_search_id, SavedSearchSeen.seen_key).where(
+            SavedSearchSeen.saved_search_id.in_(acknowledged)
+        )
     )
-    for search_id, job_id, seen_at in seen_rows:
-        acknowledged[search_id].append((job_id, as_utc(seen_at)))
+    for search_id, key in seen_rows:
+        acknowledged[search_id].add(key)
 
-    index = PostingIndex()
-    postings: dict[int, PostingIdentity] = {}
-    captured_at: dict[int, datetime] = {}
+    keys: dict[int, str] = {}
+    first_seen: dict[str, datetime] = {}
     captures = await session.execute(
         select(Job.id, Job.url, Job.title, Job.company, Job.location, Job.created_at).order_by(
             Job.created_at.asc(), Job.id.asc()
         )
     )
     for job_id, url, title, company, location, created_at in captures:
-        postings[job_id] = index.add(
-            url=url, title=title, company=company, location=location, created_at=created_at
-        )
-        captured_at[job_id] = as_utc(created_at)
+        key = seen_key(title=title, company=company, location=location, url=url)
+        keys[job_id] = key
+        first_seen.setdefault(key, as_utc(created_at))
 
     results: list[SearchMatches] = []
     for search in searches:
-        seen = {
-            postings[job_id]
-            for job_id, seen_at in acknowledged[search.id]
-            if job_id in postings and captured_at[job_id] <= seen_at
-        }
         matching_ids = await session.scalars(
             select(Job.id)
             .where(*build_conditions(search_filters(search, now=now)))
             .order_by(Job.created_at.asc(), Job.id.asc())
         )
-        representatives: dict[PostingIdentity, int] = {}
+        shown: dict[str, int] = {}
         for job_id in matching_ids:
             # A job committed after the captures were read is picked up by the next read.
-            if job_id in postings:
-                representatives.setdefault(postings[job_id], job_id)
-        new = [
-            (job_id, posting) for posting, job_id in representatives.items() if posting not in seen
-        ]
-        new.sort(key=lambda item: (item[1].first_seen, item[0]), reverse=True)
-        results.append(SearchMatches(match_count=len(representatives), new=new))
+            if job_id in keys:
+                shown.setdefault(keys[job_id], job_id)
+        matching = sorted(
+            (Match(key, job_id, first_seen[key]) for key, job_id in shown.items()),
+            key=lambda match: (match.first_seen, match.job_id),
+            reverse=True,
+        )
+        seen = acknowledged[search.id]
+        results.append(
+            SearchMatches(matching, [match for match in matching if match.seen_key not in seen])
+        )
     return results
 
 
-async def list_new_matches(
-    session: AsyncSession,
-    search: SavedSearch,
-    *,
-    limit: int,
-    cursor: NewMatchCursor | None = None,
-    now: datetime,
-) -> NewMatchesPage:
-    """Return one page of the postings that match and were not acknowledged, newest first.
+async def load_matches(session: AsyncSession, matches: Sequence[Match]) -> list[tuple[Job, Match]]:
+    """Load the job of each match, in the same order."""
 
-    Pages continue from a position, not from an offset, so acknowledging one page before
-    asking for the next does not skip anything. Reading never acknowledges.
+    by_id = {match.job_id: match for match in matches}
+    return [(job, by_id[job.id]) for job in await load_jobs_in_order(session, list(by_id))]
+
+
+async def list_new_matches(
+    session: AsyncSession, search: SavedSearch, *, limit: int, now: datetime
+) -> NewMatchesPage:
+    """Return the newest matches that were not acknowledged. Reading never acknowledges.
+
+    There is no page token: acknowledged jobs leave the list, so the next call returns the
+    ones after them, and a position that later captures could shift is never needed.
 
     Args:
         session: Active async DB session.
         search: Saved search to evaluate.
         limit: Maximum number of jobs.
-        cursor: Position after which the page starts; None for the first page.
         now: Reference time of ``hours_old``.
 
     Returns:
-        The page with the counts over all pages.
+        The jobs with the counts over all matches.
     """
 
     [matches] = await find_matches(session, [search], now=now)
-    remaining = matches.new
-    if cursor is not None:
-        position = (cursor.first_seen, cursor.job_id)
-        remaining = [item for item in remaining if (item[1].first_seen, item[0]) < position]
-    page = remaining[:limit]
-    next_cursor = None
-    if len(remaining) > limit:
-        last_id, last_posting = page[-1]
-        next_cursor = NewMatchCursor(last_posting.first_seen, last_id).encode()
-    by_id = dict(page)
-    jobs = await load_jobs_in_order(session, [job_id for job_id, _ in page])
     return NewMatchesPage(
-        match_count=matches.match_count,
+        match_count=len(matches.matching),
         new_count=len(matches.new),
-        items=[(job, by_id[job.id]) for job in jobs],
-        next_cursor=next_cursor,
+        items=await load_matches(session, matches.new[:limit]),
     )
 
 
-async def acknowledge_jobs(
-    session: AsyncSession, search_id: int, job_ids: Sequence[int], *, now: datetime
+async def acknowledge(
+    session: AsyncSession, search_id: int, seen_keys: Sequence[str], *, now: datetime
 ) -> SeenResult:
-    """Record that the user has seen these jobs for this search (the caller commits).
+    """Record that the user has seen the jobs with these keys (the caller commits).
 
-    Idempotent. Only the listed jobs are recorded (which covers the other captures of the
-    same postings), so a match the client was never shown stays new. Ids that no longer
-    exist are reported instead of failing the rest.
+    Idempotent. A key is recorded only while a job that matches the search has it, so a key
+    from another search, or of a job that is gone, cannot hide anything later.
 
     Args:
         session: Active async DB session.
         search_id: Saved search.
-        job_ids: Jobs the client was shown.
+        seen_keys: Keys of the jobs the user was shown.
         now: Acknowledgement instant.
 
     Returns:
-        How many jobs were recorded now, earlier, or not found.
+        How many keys were recorded now or earlier, and which ones do not match.
 
     Raises:
         SavedSearchNotFoundError: If there is no saved search with this id.
     """
 
     # First statement of the transaction: it locks the search (SQLite: the database), so
-    # concurrent acknowledgements and a deletion of the same search run one after another.
+    # concurrent acknowledgements, edits and a deletion of the search run one after another.
     last_seen_at = await session.scalar(
         update(SavedSearch)
         .where(SavedSearch.id == search_id)
@@ -409,39 +405,38 @@ async def acknowledge_jobs(
     if last_seen_at is None:
         raise SavedSearchNotFoundError(search_id)
 
-    requested = list(dict.fromkeys(job_ids))
-    known, acknowledged = await _record_seen(session, search_id, requested, now=now)
+    requested = list(dict.fromkeys(seen_keys))
+    already = set(
+        await session.scalars(
+            select(SavedSearchSeen.seen_key).where(
+                SavedSearchSeen.saved_search_id == search_id,
+                SavedSearchSeen.seen_key.in_(requested),
+            )
+        )
+    )
+    missing = [key for key in requested if key not in already]
+    matching: set[str] = set()
+    if missing:
+        search = await get_saved_search(session, search_id)
+        [matches] = await find_matches(session, [search], now=now)
+        matching = {match.seen_key for match in matches.matching}
+    recorded = [key for key in missing if key in matching]
+    await _record_seen(session, search_id, recorded, now=now)
     return SeenResult(
-        acknowledged=acknowledged,
-        already_acknowledged=len(known) - acknowledged,
-        unknown_job_ids=[job_id for job_id in requested if job_id not in known],
+        acknowledged=len(recorded),
+        already_acknowledged=len(already),
+        not_matching=[key for key in missing if key not in matching],
         last_seen_at=as_utc(last_seen_at),
     )
 
 
 async def _record_seen(
-    session: AsyncSession, search_id: int, job_ids: Sequence[int], *, now: datetime
-) -> tuple[set[int], int]:
-    """Store missing acknowledgements; return the ids that exist and how many were stored."""
+    session: AsyncSession, search_id: int, seen_keys: Collection[str], *, now: datetime
+) -> None:
+    """Store keys that are not stored for this search yet."""
 
-    jobs = await session.execute(select(Job.id, Job.created_at).where(Job.id.in_(job_ids)))
-    captured_at = {job_id: as_utc(created_at) for job_id, created_at in jobs}
-    recorded = await session.scalars(
-        select(SavedSearchSeen)
-        .where(SavedSearchSeen.saved_search_id == search_id, SavedSearchSeen.job_id.in_(job_ids))
-        .execution_options(populate_existing=True)
-    )
-    existing = {row.job_id: row for row in recorded}
-    stored = 0
-    for job_id, created_at in captured_at.items():
-        seen_at = max(now, created_at)
-        row = existing.get(job_id)
-        if row is None:
-            session.add(SavedSearchSeen(saved_search_id=search_id, job_id=job_id, seen_at=seen_at))
-        elif as_utc(row.seen_at) < created_at:
-            row.seen_at = seen_at  # Left over from a deleted job that had the same id.
-        else:
-            continue
-        stored += 1
-    await session.flush()
-    return set(captured_at), stored
+    if seen_keys:
+        await session.execute(
+            insert(SavedSearchSeen),
+            [{"saved_search_id": search_id, "seen_key": key, "seen_at": now} for key in seen_keys],
+        )

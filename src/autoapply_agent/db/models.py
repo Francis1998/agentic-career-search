@@ -628,10 +628,11 @@ class SavedSearch(Base):
 
 
 class SavedSearchSeen(Base):
-    """One job the user acknowledged for one saved search.
+    """One job the user acknowledged for one saved search, by what it said, not by its row.
 
-    ``seen_at`` is never earlier than the job's own ``created_at``. A row whose ``seen_at``
-    is earlier belongs to a deleted job whose id SQLite handed out again, and is ignored.
+    ``seen_key`` is a digest of the job's title, company and location (see
+    :func:`~autoapply_agent.services.saved_searches.seen_key`). There is deliberately no
+    ``job_id``: rows can be deleted, and SQLite can hand a deleted row's id to another job.
     """
 
     __tablename__ = "saved_search_seen"
@@ -639,7 +640,5 @@ class SavedSearchSeen(Base):
     saved_search_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("saved_searches.id", ondelete="CASCADE"), primary_key=True
     )
-    job_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
-    )
+    seen_key: Mapped[str] = mapped_column(String(32), primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -145,7 +145,7 @@ from autoapply_agent.services.resume_match import (
     rank_jobs,
 )
 from autoapply_agent.services.saved_searches import (
-    NewMatchCursor,
+    MAX_SEEN_KEYS,
     SavedSearchNotFoundError,
     SearchMatches,
     find_matches,
@@ -1604,7 +1604,7 @@ def _saved_search_record(search: SavedSearch, matches: SearchMatches) -> dict[st
         "id": search.id,
         "name": search.name,
         "filters": search.filters,
-        "match_count": matches.match_count,
+        "match_count": len(matches.matching),
         "new_count": len(matches.new),
         "last_seen_at": _timestamp(search.last_seen_at),
         "created_at": rfc3339(search.created_at),
@@ -1613,7 +1613,7 @@ def _saved_search_record(search: SavedSearch, matches: SearchMatches) -> dict[st
 
 
 async def _list_saved_searches(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
-    """List saved searches with how many postings match and how many are new."""
+    """List saved searches with how many jobs match and how many are new."""
 
     limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
     offset = _int_argument(arguments, "offset", 0)
@@ -1657,12 +1657,6 @@ async def _list_saved_searches(session: AsyncSession, arguments: dict[str, Any])
 async def _list_new_matches(session: AsyncSession, arguments: dict[str, Any]) -> ToolOutput:
     """List the matches of one saved search the user has not acknowledged yet."""
 
-    cursor = None
-    if "cursor" in arguments:
-        try:
-            cursor = NewMatchCursor.decode(arguments["cursor"])
-        except ValueError as exc:
-            raise ToolError("cursor must be a next_cursor value from list_new_matches.") from exc
     try:
         search = await get_saved_search(session, int(arguments["saved_search_id"]))
     except SavedSearchNotFoundError as exc:
@@ -1671,20 +1665,22 @@ async def _list_new_matches(session: AsyncSession, arguments: dict[str, Any]) ->
             kind="not_found",
         ) from exc
     limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
-    page = await list_new_matches(session, search, limit=limit, cursor=cursor, now=utc_now())
-    jobs = [_job_summary(job, posting) for job, posting in page.items]
+    page = await list_new_matches(session, search, limit=limit, now=utc_now())
+    jobs = [
+        {**_job_summary(job), "first_seen_at": rfc3339(match.first_seen)}
+        for job, match in page.items
+    ]
     structured: dict[str, Any] = {
         "saved_search_id": search.id,
         "name": search.name,
         "match_count": page.match_count,
         "new_count": page.new_count,
         "limit": limit,
-        "next_cursor": page.next_cursor,
         "jobs": jobs,
     }
     lines = [
-        f"{search.name}: {page.new_count} new of {page.match_count} matching postings; "
-        f"{len(jobs)} on this page, newest first. Nothing was marked as seen."
+        f"{search.name}: {page.new_count} new of {page.match_count} matching jobs; "
+        f"{len(jobs)} listed, newest first. Nothing was marked as seen."
     ]
     for job in jobs:
         place = " · ".join(part for part in (job["company"], job["location"]) if part)
@@ -1693,8 +1689,12 @@ async def _list_new_matches(session: AsyncSession, arguments: dict[str, Any]) ->
             + (f" — {place}" if place else "")
             + _pay_suffix(job["pay"])
         )
-    if page.next_cursor is not None:
-        lines.append(f"More: call list_new_matches again with cursor={page.next_cursor}.")
+    if page.new_count > len(jobs):
+        lines.append(
+            f"Not listed: {page.new_count - len(jobs)} more. They follow once the user "
+            f"acknowledges these; GET /saved-searches/{search.id}/new lists up to "
+            f"{MAX_SEEN_KEYS} at once."
+        )
     return ToolOutput(structured, "\n".join(lines), len(jobs))
 
 
@@ -2890,11 +2890,6 @@ _LIST_NEW_MATCHES_INPUT: dict[str, Any] = {
             "description": "Saved search id from list_saved_searches.",
         },
         "limit": _PAGE_ARGUMENTS["limit"],
-        "cursor": {
-            "type": "string",
-            "maxLength": 64,
-            "description": "next_cursor from the previous page.",
-        },
     },
     "required": ["saved_search_id"],
     "additionalProperties": False,
@@ -2906,7 +2901,6 @@ _LIST_NEW_MATCHES_OUTPUT: dict[str, Any] = _closed_object(
         "match_count": _COUNT,
         "new_count": _COUNT,
         "limit": _COUNT,
-        "next_cursor": _nullable(_STRING, "Cursor of the next page; null on the last page."),
         "jobs": {"type": "array", "items": _closed_object(_JOB_SUMMARY_PROPERTIES)},
     }
 )
@@ -3051,8 +3045,8 @@ TOOLS: tuple[ToolSpec, ...] = (
         title="List new matches of a saved search",
         description=(
             "List the jobs that match one saved search and that the user has not acknowledged "
-            "yet (GET /saved-searches/{id}/new): distinct postings, newest first, with the "
-            f"number of new and of all matches; limit (max {MAX_PAGE_SIZE}) and cursor paging. "
+            "yet (GET /saved-searches/{id}/new): distinct jobs, newest first, with the number "
+            f"of new and of all matches; limit (max {MAX_PAGE_SIZE}), no paging. "
             "Read-only: calling it never marks a job as seen, so the same jobs are returned "
             "until the user acknowledges them through the HTTP API."
         ),
@@ -3076,7 +3070,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         title="List saved searches",
         description=(
             "List the user's saved searches (GET /saved-searches): name, the search_jobs "
-            "filters each one stores, how many distinct postings match right now and how many "
+            "filters each one stores, how many distinct jobs match right now and how many "
             f"of them are new to the user; limit (max {MAX_PAGE_SIZE}) and offset. Read-only: "
             "saved searches are created, edited and deleted through the HTTP API."
         ),

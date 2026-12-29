@@ -41,35 +41,23 @@ async def test_list_saved_searches_shows_counts_and_filters(server: CareerSearch
     assert _structured(page, "list_saved_searches")["next_offset"] == 1
 
 
-async def test_list_new_matches_pages_without_marking_anything(
+async def test_list_new_matches_says_what_is_left_out_and_marks_nothing(
     server: CareerSearchMcpServer,
 ) -> None:
-    arguments = {"saved_search_id": 1, "limit": 1}
+    result = await result_of(server, "list_new_matches", {"saved_search_id": 1, "limit": 1})
+    again = await result_of(server, "list_new_matches", {"saved_search_id": 1})
 
-    first = _structured(await result_of(server, "list_new_matches", arguments), "list_new_matches")
-    second = _structured(
-        await result_of(server, "list_new_matches", {**arguments, "cursor": first["next_cursor"]}),
-        "list_new_matches",
-    )
-    again = _structured(await result_of(server, "list_new_matches", arguments), "list_new_matches")
-
-    assert [job["title"] for job in first["jobs"] + second["jobs"]] == ["Two", "One"]
+    first = _structured(result, "list_new_matches")
+    assert ([job["title"] for job in first["jobs"]], first["new_count"]) == (["Two"], 2)
     assert first["jobs"][0]["first_seen_at"] is not None
-    assert second["next_cursor"] is None
-    assert again == first
+    assert "Not listed: 1 more." in result["content"][0]["text"]
+    titles = [job["title"] for job in _structured(again, "list_new_matches")["jobs"]]
+    assert titles == ["Two", "One"]
+    assert "Not listed" not in again["content"][0]["text"]
 
 
-@pytest.mark.parametrize(
-    ("arguments", "message"),
-    [
-        ({"saved_search_id": 99}, "No saved search with this id"),
-        ({"saved_search_id": 1, "cursor": "x"}, "cursor must be a next_cursor value"),
-    ],
-)
-async def test_list_new_matches_reports_bad_arguments(
-    server: CareerSearchMcpServer, arguments: dict[str, object], message: str
-) -> None:
-    result = await result_of(server, "list_new_matches", arguments)
+async def test_list_new_matches_reports_an_unknown_search(server: CareerSearchMcpServer) -> None:
+    result = await result_of(server, "list_new_matches", {"saved_search_id": 99})
 
     assert result["isError"] is True
-    assert message in result["content"][0]["text"]
+    assert "No saved search with this id" in result["content"][0]["text"]

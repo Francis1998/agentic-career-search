@@ -12,15 +12,12 @@ from pydantic_core import PydanticCustomError
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import SQLITE_MAX_INTEGER, Job, SavedSearch
 from autoapply_agent.schemas.jobs import JobRead
-from autoapply_agent.schemas.validators import clean_text, visible_text
-from autoapply_agent.services.job_search import (
-    JobFilterError,
-    PostingIdentity,
-    as_utc,
-    resolve_filters,
-)
+from autoapply_agent.schemas.validators import visible_text
+from autoapply_agent.services.job_search import JobFilterError, as_utc, resolve_filters
 from autoapply_agent.services.saved_searches import (
-    MAX_SEEN_JOB_IDS,
+    MAX_SEEN_KEYS,
+    SEEN_KEY_PATTERN,
+    Match,
     NewMatchesPage,
     SearchMatches,
     SeenResult,
@@ -28,13 +25,15 @@ from autoapply_agent.services.saved_searches import (
 
 MAX_NAME_CHARS = 120
 _BoundedId = Annotated[int, Field(ge=1, le=SQLITE_MAX_INTEGER)]
+_SeenKey = Annotated[str, Field(pattern=SEEN_KEY_PATTERN)]
 
 
 class SavedSearchFilters(BaseModel):
     """The filter parameters of ``GET /jobs``, with the same names, limits and meaning.
 
-    ``sort`` and ``dedupe`` are not filters: a saved search always lists distinct postings
-    (``dedupe=true``), newest first.
+    ``sort`` and ``dedupe`` are not filters: a saved search always lists distinct jobs, newest
+    first. A blank text is refused, while ``GET /jobs`` ignores it: a script that saves an empty
+    ``run_id`` with ``mark_existing_seen`` would otherwise acknowledge every stored job.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -81,7 +80,7 @@ class SavedSearchFilters(BaseModel):
     @field_validator("q", "company", "location", "run_id")
     @classmethod
     def _text(cls, value: str | None) -> str | None:
-        return clean_text(value, multiline=False)
+        return None if value is None else visible_text(value)
 
     @model_validator(mode="after")
     def _runnable(self) -> SavedSearchFilters:
@@ -159,7 +158,7 @@ class SavedSearchUpdate(BaseModel):
 
 
 def _jobs_url(filters: dict[str, object]) -> str:
-    """The ``GET /jobs`` request that lists the same postings."""
+    """The ``GET /jobs`` request with the same filters."""
 
     query = {
         key: str(value).lower() if isinstance(value, bool) else value
@@ -174,9 +173,9 @@ class SavedSearchRead(BaseModel):
     id: int
     name: str
     filters: dict[str, Any] = Field(description="The GET /jobs filters that were set.")
-    jobs_url: str = Field(description="GET /jobs request that lists the same postings.")
-    match_count: int = Field(description="Distinct postings that match right now.")
-    new_count: int = Field(description="Matching postings that were not acknowledged yet.")
+    jobs_url: str = Field(description="GET /jobs request with the same filters.")
+    match_count: int = Field(description="Distinct jobs that match right now.")
+    new_count: int = Field(description="Matching jobs that were not acknowledged yet.")
     last_seen_at: datetime | None = Field(
         description="Latest acknowledgement; null when nothing was acknowledged. Informational: "
         "what is new is decided per job, not by this time."
@@ -193,7 +192,7 @@ class SavedSearchRead(BaseModel):
             name=search.name,
             filters=search.filters,
             jobs_url=_jobs_url(search.filters),
-            match_count=matches.match_count,
+            match_count=len(matches.matching),
             new_count=len(matches.new),
             last_seen_at=as_utc(search.last_seen_at) if search.last_seen_at else None,
             created_at=as_utc(search.created_at),
@@ -202,29 +201,38 @@ class SavedSearchRead(BaseModel):
 
 
 class NewMatchRead(JobRead):
-    """A new match: the posting's first matching capture plus when it was first seen."""
+    """A new match: its first matching capture and the key that acknowledges it."""
 
-    first_seen_at: datetime = Field(description="First capture of the posting by any run.")
+    first_seen_at: datetime = Field(
+        description="First capture of a job with this title, company and location by any run."
+    )
+    seen_key: str = Field(description="Send it to POST /saved-searches/{id}/seen.")
 
     @classmethod
-    def from_match(cls, job: Job, posting: PostingIdentity) -> NewMatchRead:
-        """Build the record from a job and its posting."""
+    def from_match(cls, job: Job, match: Match) -> NewMatchRead:
+        """Build the record from a job and its match."""
 
-        return cls(**JobRead.model_validate(job).model_dump(), first_seen_at=posting.first_seen)
+        return cls(
+            **JobRead.model_validate(job).model_dump(),
+            first_seen_at=match.first_seen,
+            seen_key=match.seen_key,
+        )
 
 
 class NewMatchesRead(BaseModel):
-    """One page of new matches (``GET /saved-searches/{id}/new``)."""
+    """The newest new matches (``GET /saved-searches/{id}/new``)."""
 
     saved_search_id: int
     name: str
-    match_count: int = Field(description="Distinct postings that match right now.")
-    new_count: int = Field(description="New ones among them, over all pages.")
-    job_ids: list[int] = Field(
-        description="Ids of the jobs on this page: the body of POST /saved-searches/{id}/seen."
+    match_count: int = Field(description="Distinct jobs that match right now.")
+    new_count: int = Field(
+        description="New ones among them. If it is larger than the number of jobs listed here, "
+        "acknowledge these and ask again."
+    )
+    seen_keys: list[str] = Field(
+        description="Keys of the jobs listed here: the body of POST /saved-searches/{id}/seen."
     )
     jobs: list[NewMatchRead] = Field(description="New matches, newest first.")
-    next_cursor: str | None = Field(description="cursor of the next page; null on the last one.")
 
     @classmethod
     def from_page(cls, search: SavedSearch, page: NewMatchesPage) -> NewMatchesRead:
@@ -235,9 +243,8 @@ class NewMatchesRead(BaseModel):
             name=search.name,
             match_count=page.match_count,
             new_count=page.new_count,
-            job_ids=[job.id for job, _ in page.items],
-            jobs=[NewMatchRead.from_match(job, posting) for job, posting in page.items],
-            next_cursor=page.next_cursor,
+            seen_keys=[match.seen_key for _, match in page.items],
+            jobs=[NewMatchRead.from_match(job, match) for job, match in page.items],
         )
 
 
@@ -246,10 +253,10 @@ class SeenRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    job_ids: list[_BoundedId] = Field(
-        max_length=MAX_SEEN_JOB_IDS,
-        description="Ids of the jobs you were shown; nothing else is marked. May be empty, so "
-        "a script can send back an empty page.",
+    seen_keys: list[_SeenKey] = Field(
+        max_length=MAX_SEEN_KEYS,
+        description="Keys of the jobs you were shown; nothing else is marked. May be empty, so "
+        "a script can send back an empty list.",
     )
 
 
@@ -259,7 +266,9 @@ class SeenRead(BaseModel):
     saved_search_id: int
     acknowledged: int = Field(description="Jobs recorded by this call.")
     already_acknowledged: int = Field(description="Jobs recorded by an earlier call.")
-    unknown_job_ids: list[int] = Field(description="Ids no stored job has; ignored.")
+    not_matching: list[str] = Field(
+        description="Keys that no job matching this search has; they were not recorded."
+    )
     last_seen_at: datetime
 
     @classmethod
@@ -270,6 +279,6 @@ class SeenRead(BaseModel):
             saved_search_id=search_id,
             acknowledged=result.acknowledged,
             already_acknowledged=result.already_acknowledged,
-            unknown_job_ids=result.unknown_job_ids,
+            not_matching=result.not_matching,
             last_seen_at=result.last_seen_at,
         )

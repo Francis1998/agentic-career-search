@@ -1,4 +1,4 @@
-"""``/saved-searches``: same matches as ``GET /jobs``, and nothing new is ever lost."""
+"""``/saved-searches``: same filters as ``GET /jobs``, and a new job is never hidden."""
 
 from __future__ import annotations
 
@@ -17,9 +17,11 @@ from autoapply_agent.db.models import Job, Run, SavedSearch, SavedSearchSeen
 from autoapply_agent.schemas.saved_searches import SavedSearchFilters
 from autoapply_agent.services.saved_searches import (
     MAX_SAVED_SEARCHES,
-    acknowledge_jobs,
+    acknowledge,
     find_matches,
     get_saved_search,
+    list_new_matches,
+    seen_key,
 )
 from tests.integration.test_schedules_api import _client
 
@@ -85,16 +87,31 @@ def _new(client: TestClient, search_id: int, **params: Any) -> dict[str, Any]:
     return body
 
 
+def _keys(client: TestClient, search_id: int) -> dict[int, str]:
+    """``{job id: seen_key}`` of every new match, newest first."""
+
+    body = _new(client, search_id, limit=500)
+    keys = {job["id"]: job["seen_key"] for job in body["jobs"]}
+    assert list(keys.values()) == body["seen_keys"]
+    return keys
+
+
 def _new_ids(client: TestClient, search_id: int) -> list[int]:
-    ids: list[int] = _new(client, search_id, limit=500)["job_ids"]
-    return ids
+    return list(_keys(client, search_id))
 
 
-def _seen(client: TestClient, search_id: int, *job_ids: int) -> dict[str, Any]:
-    response = client.post(f"/saved-searches/{search_id}/seen", json={"job_ids": list(job_ids)})
+def _send(client: TestClient, search_id: int, *seen_keys: str) -> dict[str, Any]:
+    response = client.post(f"/saved-searches/{search_id}/seen", json={"seen_keys": seen_keys})
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
+
+
+def _seen(client: TestClient, search_id: int, *job_ids: int) -> dict[str, Any]:
+    """Acknowledge listed jobs the way a client does: with the keys ``/new`` returned."""
+
+    keys = _keys(client, search_id)
+    return _send(client, search_id, *(keys[job_id] for job_id in job_ids))
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +186,7 @@ def test_hours_old_is_counted_back_from_each_read(client: TestClient) -> None:
     async def later(session: Any) -> int:
         search = await get_saved_search(session, search_id)
         [matches] = await find_matches(session, [search], now=NOW + timedelta(hours=5))
-        return matches.match_count
+        return len(matches.matching)
 
     assert _new_ids(client, search_id) == [job_id]
     assert _db(client, later) == 0
@@ -196,23 +213,40 @@ def test_reading_marks_nothing_and_seen_marks_only_the_listed_jobs(client: TestC
     assert _new_ids(client, other) == ids[::-1]
 
 
-def test_acknowledging_a_page_before_reading_the_next_skips_nothing(client: TestClient) -> None:
+def test_acknowledging_each_list_reaches_every_job(client: TestClient) -> None:
     same_instant = NOW - timedelta(hours=2)
     ids = _capture(client, *({"title": f"Role {n}", "created_at": same_instant} for n in range(5)))
     search_id = _save(client)
 
     shown: list[int] = []
-    page = _new(client, search_id, limit=2)
-    while True:
-        shown += page["job_ids"]
-        _seen(client, search_id, *page["job_ids"])
-        _capture(client, {"title": f"Arrived after {len(shown)}", "created_at": NOW})
-        if page["next_cursor"] is None:
-            break
-        page = _new(client, search_id, limit=2, cursor=page["next_cursor"])
+    while (page := _new(client, search_id, limit=2))["jobs"]:
+        assert page["new_count"] == 5 - len(shown)
+        shown += [job["id"] for job in page["jobs"]]
+        _send(client, search_id, *page["seen_keys"])
 
     assert shown == ids[::-1]
-    assert _new(client, search_id)["new_count"] == 3
+
+
+def test_a_list_read_while_hours_old_expires_copies_skips_nothing(client: TestClient) -> None:
+    """The copy that stands for a job changes once the older one leaves the time window."""
+
+    titles = [{"title": "One"}, {"title": "Two"}, {"title": "Three"}]
+    start = NOW - timedelta(hours=30)
+    _capture(client, *({**title, "created_at": start} for title in titles))
+    _capture(client, *({**title, "created_at": NOW} for title in titles), run_id="run-2")
+    search_id = _save(client, filters={"hours_old": 24})
+
+    async def read(session: Any, now: datetime) -> list[str]:
+        search = await get_saved_search(session, search_id)
+        page = await list_new_matches(session, search, limit=1, now=now)
+        await acknowledge(session, search_id, [match.seen_key for _, match in page.items], now=now)
+        return [job.title for job, _ in page.items]
+
+    shown = _db(client, lambda session: read(session, start + timedelta(hours=1)))
+    for _ in range(3):
+        shown += _db(client, lambda session: read(session, NOW))
+
+    assert sorted(shown) == ["One", "Three", "Two"]
 
 
 @pytest.mark.parametrize("age", [timedelta(hours=1), timedelta(hours=5)])
@@ -228,45 +262,94 @@ def test_a_job_committed_late_is_still_new(client: TestClient, age: timedelta) -
     assert _new_ids(client, search_id) == [late]
 
 
-def test_a_recaptured_or_reposted_job_stays_seen_but_a_new_opening_is_new(
-    client: TestClient,
-) -> None:
+def test_seen_keys_do_not_change_between_releases() -> None:
+    """They are stored: a different digest or normalization shows every seen job again."""
+
+    job = {"title": "C++ Engineer (m/f/d)", "company": "Acme, Inc.", "url": "https://x.example/1"}
+
+    assert seen_key(**job, location="Berlin") == "f818808e09ed57114460d0b93c345c7a"
+    assert seen_key(**job, location=None) == "59a7b74d5822977f8a6795ae25db8b81"
+
+
+def test_a_recaptured_or_reposted_job_stays_seen(client: TestClient) -> None:
     [seen] = _capture(client, {"title": "Python Engineer"})
     search_id = _save(client)
     _seen(client, search_id, seen)
 
     _capture(
         client,
-        {"title": "Python Engineer (updated)", "url": "https://jobs.example/Python-Engineer"},
-        {"title": "Python Engineer", "url": "https://board.example/reposted"},
-        # Committed late: it becomes the posting's first capture after the acknowledgement.
+        {"title": "Python Engineer", "score": 0.9},
+        {"title": "PYTHON  engineer", "company": "Acme, Inc.", "url": "https://board.example/1"},
+        # Committed late: it becomes the first capture after the acknowledgement.
         {"url": "https://board.example/older", "created_at": NOW - timedelta(days=1)},
         run_id="run-2",
     )
+
     assert _new_ids(client, search_id) == []
 
-    oslo = {"location": "Oslo", "url": "https://jobs.example/oslo"}
-    [opening] = _capture(client, oslo, run_id="run-2")
-    assert _new_ids(client, search_id) == [opening]
+
+@pytest.mark.parametrize(
+    "changed", [{"title": "Staff Python Engineer"}, {"company": "Globex"}, {"location": "Oslo"}]
+)
+def test_another_title_company_or_location_is_new_even_at_the_same_url(
+    client: TestClient, changed: dict[str, str]
+) -> None:
+    url = "https://jobs.example/1"
+    [seen] = _capture(client, {"url": url})
+    search_id = _save(client)
+    _seen(client, search_id, seen)
+
+    [changed_id] = _capture(client, {"url": url, **changed}, run_id="run-2")
+
+    assert _new_ids(client, search_id) == [changed_id]
+    assert _new(client, search_id)["match_count"] == 2
 
 
-def test_a_capture_that_links_two_postings_keeps_their_own_state(client: TestClient) -> None:
+@pytest.mark.parametrize("missing", [{"title": "***"}, {"company": None}, {"location": " "}])
+def test_jobs_with_a_missing_field_are_told_apart_by_url(
+    client: TestClient, missing: dict[str, str | None]
+) -> None:
+    """Two openings called "Engineer" at an unknown company are not known to be the same."""
+
+    [seen] = _capture(client, {**missing, "url": "https://jobs.example/1"})
+    search_id = _save(client)
+    _seen(client, search_id, seen)
+
+    _capture(client, {**missing, "url": " https://jobs.example/1"}, run_id="run-2")
+    assert _new_ids(client, search_id) == []
+
+    [other] = _capture(client, {**missing, "url": "https://jobs.example/2"}, run_id="run-2")
+    assert _new_ids(client, search_id) == [other]
+
+
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(days=3)])
+def test_a_capture_that_mixes_two_jobs_does_not_hide_the_new_one(
+    client: TestClient, age: timedelta
+) -> None:
+    """It has the URL of the acknowledged job and the text of the other one."""
+
     older, newer = _capture(client, {"title": "Older"}, {"title": "Newer"})
     search_id = _save(client)
     _seen(client, search_id, older)
 
-    _capture(client, {"title": "Newer", "url": "https://jobs.example/Older"}, run_id="run-2")
+    [mixed] = _capture(
+        client,
+        {"title": "Newer", "url": "https://jobs.example/Older", "created_at": NOW - age},
+        run_id="run-2",
+    )
 
-    assert _new_ids(client, search_id) == [newer]
-    assert client.get(f"/saved-searches/{search_id}").json()["match_count"] == 2
+    body = _new(client, search_id)
+    assert (body["match_count"], [job["title"] for job in body["jobs"]]) == (2, ["Newer"])
+    assert body["jobs"][0]["id"] == (mixed if age else newer)
 
 
 def test_an_empty_page_can_be_sent_back(client: TestClient) -> None:
     search_id = _save(client)
 
     assert _seen(client, search_id, *_new_ids(client, search_id))["acknowledged"] == 0
-    too_many = client.post(f"/saved-searches/{search_id}/seen", json={"job_ids": [1] * 501})
-    assert too_many.status_code == 422
+    for refused in (["0" * 32] * 501, ["0" * 31], ["G" * 32], [1]):
+        response = client.post(f"/saved-searches/{search_id}/seen", json={"seen_keys": refused})
+        assert response.status_code == 422, refused
 
 
 def test_an_update_that_makes_an_old_posting_match_is_new(client: TestClient) -> None:
@@ -281,7 +364,7 @@ def test_an_update_that_makes_an_old_posting_match_is_new(client: TestClient) ->
     [updated] = _capture(client, {"title": "No pay yet", **paid}, run_id="run-2")
 
     body = _new(client, search_id)
-    assert body["job_ids"] == [updated]
+    assert [job["id"] for job in body["jobs"]] == [updated]
     first_seen = datetime.fromisoformat(body["jobs"][0]["first_seen_at"].replace("Z", "+00:00"))
     assert first_seen == NOW - timedelta(days=9)
 
@@ -320,18 +403,39 @@ def test_mark_existing_seen_starts_empty_and_only_later_matches_are_new(
     assert _new_ids(client, search_id) == [later]
 
 
+@pytest.mark.parametrize("field", ["q", "company", "location", "run_id"])
+def test_a_blank_filter_is_refused_instead_of_matching_everything(
+    client: TestClient, field: str
+) -> None:
+    """``mark_existing_seen`` would otherwise acknowledge every stored job."""
+
+    _capture(client, {"title": "One"})
+
+    refused = client.post(
+        "/saved-searches",
+        json={"name": "last run", "filters": {field: " "}, "mark_existing_seen": True},
+    )
+
+    assert refused.status_code == 422
+    assert [error["loc"] for error in refused.json()["detail"]] == [["body", "filters", field]]
+    assert client.get("/saved-searches").json() == []
+
+
 # ---------------------------------------------------------------------------
-# Acknowledging: concurrency, missing jobs
+# Acknowledging: concurrency, jobs that do not match, missing jobs
 # ---------------------------------------------------------------------------
 
 
 def test_concurrent_acknowledgements_add_up(client: TestClient) -> None:
     ids = _capture(client, *({"title": f"Role {n}"} for n in range(12)))
     search_id = _save(client)
+    keys = _keys(client, search_id)
     batches = [ids[0:6], ids[3:9], ids[0:9], ids[2:5]] * 2
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda batch: _seen(client, search_id, *batch), batches))
+        results = list(
+            pool.map(lambda batch: _send(client, search_id, *map(keys.get, batch)), batches)
+        )
 
     assert sum(result["acknowledged"] for result in results) == 9
     assert _new_ids(client, search_id) == ids[:8:-1]
@@ -340,11 +444,12 @@ def test_concurrent_acknowledgements_add_up(client: TestClient) -> None:
 def test_a_delayed_acknowledgement_never_moves_anything_back(client: TestClient) -> None:
     ids = _capture(client, {"title": "One"}, {"title": "Two"})
     search_id = _save(client)
+    keys = list(_keys(client, search_id).values())
     latest = _seen(client, search_id, *ids)["last_seen_at"]
 
     delayed = _db(
         client,
-        lambda session: acknowledge_jobs(session, search_id, ids[:1], now=NOW - timedelta(days=1)),
+        lambda session: acknowledge(session, search_id, keys[:1], now=NOW - timedelta(days=1)),
     )
 
     assert (delayed.acknowledged, delayed.already_acknowledged) == (0, 1)
@@ -352,31 +457,51 @@ def test_a_delayed_acknowledgement_never_moves_anything_back(client: TestClient)
     assert _new_ids(client, search_id) == []
 
 
-def test_a_job_that_disappeared_does_not_block_the_rest(client: TestClient) -> None:
-    ids = _capture(client, {"title": "Kept"}, {"title": "Gone"})
+def test_only_keys_of_matching_jobs_are_recorded(client: TestClient) -> None:
+    """A key from another list must not hide a job this search never showed."""
+
+    python, go = _capture(client, {"title": "Python"}, {"title": "Go"})
+    keys = _keys(client, _save(client, "everything"))
+    search_id = _save(client, filters={"q": "python"})
+
+    result = _send(client, search_id, keys[go], keys[python], keys[python])
+
+    assert (result["acknowledged"], result["not_matching"]) == (1, [keys[go]])
+    client.patch(f"/saved-searches/{search_id}", json={"filters": {}})
+    assert _new_ids(client, search_id) == [go]
+
+
+def test_deleting_one_copy_of_a_seen_job_does_not_make_the_other_new(client: TestClient) -> None:
+    [first] = _capture(client, {"title": "One"})
+    [copy] = _capture(client, {"title": "One", "url": "https://mirror.example/1"}, run_id="run-2")
     search_id = _save(client)
-    _db(client, lambda session: session.execute(delete(Job).where(Job.id == ids[1])))
+    _seen(client, search_id, first)
 
-    result = _seen(client, search_id, ids[1], ids[0], ids[0])
+    _db(client, lambda session: session.execute(delete(Job).where(Job.id == first)))
 
-    assert (result["acknowledged"], result["unknown_job_ids"]) == (1, [ids[1]])
-    assert _new_ids(client, search_id) == []
+    body = _new(client, search_id)
+    assert (body["match_count"], body["new_count"]) == (1, 0)
+    assert client.get(f"/jobs/{copy}").status_code == 200
 
 
-def test_a_job_that_inherits_a_deleted_jobs_id_is_new(client: TestClient) -> None:
+@pytest.mark.parametrize("age", [timedelta(days=2), timedelta(hours=-1)])
+def test_a_job_that_inherits_a_deleted_jobs_id_is_new(client: TestClient, age: timedelta) -> None:
     """SQLite hands out the highest id again once its row is gone."""
 
     [old] = _capture(client, {"title": "Old"})
     search_id = _save(client)
+    keys = _keys(client, search_id)
     _seen(client, search_id, old)
     _db(client, lambda session: session.execute(delete(Job)))
 
-    [reused] = _capture(client, {"title": "Fresh", "created_at": utc_now() + timedelta(hours=1)})
-
+    [reused] = _capture(client, {"title": "Fresh", "created_at": NOW - age})
     assert reused == old
     assert _new_ids(client, search_id) == [reused]
-    assert _seen(client, search_id, reused)["acknowledged"] == 1
-    assert _new_ids(client, search_id) == []
+
+    # A delayed request for the deleted job does not acknowledge its replacement.
+    other = _save(client, "other")
+    assert _send(client, other, keys[old])["not_matching"] == [keys[old]]
+    assert _new_ids(client, other) == [reused]
 
 
 # ---------------------------------------------------------------------------
@@ -431,15 +556,22 @@ def test_invalid_searches_are_refused_on_create_and_update(
 
 
 def test_the_number_of_saved_searches_is_limited(client: TestClient) -> None:
-    for number in range(MAX_SAVED_SEARCHES):
+    """Also when several requests compete for the last place."""
+
+    for number in range(MAX_SAVED_SEARCHES - 1):
         _save(client, f"search {number}")
 
-    refused = client.post("/saved-searches", json={"name": "one too many"})
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(
+            pool.map(lambda n: client.post("/saved-searches", json={"name": f"last {n}"}), range(4))
+        )
 
-    assert refused.status_code == 409
+    assert sorted(response.status_code for response in responses) == [201, 409, 409, 409]
+    refused = max(responses, key=lambda response: response.status_code)
     assert "at most 100 saved searches" in refused.json()["detail"]
+    assert client.get("/saved-searches").headers["X-Total-Count"] == "100"
     assert client.delete("/saved-searches/1").status_code == 204
-    _save(client, "one too many")
+    _save(client, "one more")
 
 
 def test_overview_pages_are_stable_and_show_the_new_counts(client: TestClient) -> None:
@@ -480,40 +612,50 @@ def test_deleting_a_search_removes_its_acknowledgements_and_never_reuses_its_id(
         ("DELETE", "", None),
         ("GET", "/new", None),
         ("GET", "/feed.atom", None),
-        ("POST", "/seen", {"job_ids": ids}),
+        ("POST", "/seen", {"seen_keys": []}),
     ):
         response = client.request(method, f"/saved-searches/{search_id}{path}", json=body)
         assert response.status_code == 404, (method, path)
 
 
-@pytest.mark.parametrize("cursor", ["", "1", "1.x", "-1.2", f"{'9' * 40}.1"])
-def test_a_foreign_cursor_is_refused(client: TestClient, cursor: str) -> None:
-    response = client.get(f"/saved-searches/{_save(client)}/new", params={"cursor": cursor})
-
-    assert response.status_code == 422
-    assert response.json()["detail"][0]["type"] == "cursor_invalid"
+def _feed(client: TestClient, search_id: int, limit: int = 50) -> ET.Element:
+    response = client.get(f"/saved-searches/{search_id}/feed.atom", params={"limit": limit})
+    assert response.headers["content-type"] == "application/atom+xml; charset=utf-8"
+    return ET.fromstring(response.content)
 
 
-def test_feed_has_the_entries_of_the_jobs_feed_and_keeps_acknowledged_ones(
-    client: TestClient,
-) -> None:
+def _entries(feed: ET.Element) -> dict[str | None, str | None]:
+    """``{entry title: entry id}``, in feed order."""
+
+    entries = feed.iter(f"{ATOM}entry")
+    return {entry.findtext(f"{ATOM}title"): entry.findtext(f"{ATOM}id") for entry in entries}
+
+
+def test_feed_keeps_acknowledged_jobs_and_its_id_when_renamed(client: TestClient) -> None:
     ids = _capture(
         client, {"title": "Python <Engineer>"}, {"title": "Python Lead"}, {"title": "Go"}
     )
     search_id = _save(client, "my & search", filters={"q": "python"})
     _seen(client, search_id, ids[0])
 
-    def feed(url: str) -> tuple[str, str, list[str]]:
-        response = client.get(url)
-        assert response.headers["content-type"] == "application/atom+xml; charset=utf-8"
-        root = ET.fromstring(response.content)
-        entries = [str(entry.findtext(f"{ATOM}id")) for entry in root.iter(f"{ATOM}entry")]
-        return str(root.findtext(f"{ATOM}id")), str(root.findtext(f"{ATOM}title")), entries
-
-    feed_id, title, entries = feed(f"/saved-searches/{search_id}/feed.atom")
+    feed = _feed(client, search_id)
     client.patch(f"/saved-searches/{search_id}", json={"name": "renamed"})
+    renamed = _feed(client, search_id, limit=1)
 
-    assert title.endswith(": my & search")
-    assert len(entries) == 2
-    assert entries == feed("/jobs/feed.atom?q=python")[2]
-    assert feed(f"/saved-searches/{search_id}/feed.atom?limit=1")[0] == feed_id
+    assert str(feed.findtext(f"{ATOM}title")).endswith(": my & search")
+    assert list(_entries(feed)) == ["Python Lead at Acme", "Python <Engineer> at Acme"]
+    assert renamed.findtext(f"{ATOM}id") == feed.findtext(f"{ATOM}id")
+    assert list(_entries(renamed)) == ["Python Lead at Acme"]
+
+
+def test_feed_entry_ids_survive_backdated_and_deleted_captures(client: TestClient) -> None:
+    [first] = _capture(client, {"title": "One"})
+    search_id = _save(client)
+    before = _entries(_feed(client, search_id))
+
+    mirror = {"title": "One", "url": "https://mirror.example/1"}
+    _capture(client, {**mirror, "created_at": NOW - timedelta(days=3)}, run_id="run-2")
+    assert _entries(_feed(client, search_id)) == before
+
+    _db(client, lambda session: session.execute(delete(Job).where(Job.id == first)))
+    assert _entries(_feed(client, search_id)) == before
