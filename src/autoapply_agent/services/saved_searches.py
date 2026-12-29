@@ -21,7 +21,7 @@ shown again.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -223,7 +223,7 @@ async def create_saved_search(
     ):
         raise SavedSearchLimitError
     if mark_existing_seen:
-        [matches] = await find_matches(session, [search], now=now)
+        matches = await find_matches(session, search, now=now)
         await _record_seen(session, search.id, [match.seen_key for match in matches.new], now=now)
         search.last_seen_at = now
         await session.flush()
@@ -271,69 +271,72 @@ async def delete_saved_search(session: AsyncSession, search_id: int) -> None:
         raise SavedSearchNotFoundError(search_id)
 
 
-async def find_matches(
+async def iter_matches(
     session: AsyncSession, searches: Sequence[SavedSearch], *, now: datetime
-) -> list[SearchMatches]:
+) -> AsyncIterator[tuple[SavedSearch, SearchMatches]]:
     """Evaluate saved searches against every stored job, without writing anything.
 
-    The keys of the stored jobs are computed once and shared by all ``searches``.
-    Acknowledgements are read first: one that is committed meanwhile makes a job show up once
-    more, never disappear.
+    One search at a time, so an overview can count the matches of one and drop them before the
+    next. The stored jobs are read once for all of them.
 
     Args:
         session: Active async DB session.
         searches: Saved searches to evaluate.
         now: Reference time of ``hours_old``.
 
-    Returns:
-        The matches of each search, in the order of ``searches``.
+    Yields:
+        Each search with its matches, in the order of ``searches``.
     """
 
     if not searches:
-        return []
-    acknowledged: dict[int, set[str]] = {search.id: set() for search in searches}
-    seen_rows = await session.execute(
-        select(SavedSearchSeen.saved_search_id, SavedSearchSeen.seen_key).where(
-            SavedSearchSeen.saved_search_id.in_(acknowledged)
-        )
-    )
-    for search_id, key in seen_rows:
-        acknowledged[search_id].add(key)
-
-    keys: dict[int, str] = {}
+        return
+    said = (Job.title, Job.company, Job.location, Job.url)
+    keys: dict[tuple[str, str | None, str | None, str], str] = {}
     first_seen: dict[str, datetime] = {}
     captures = await session.execute(
-        select(Job.id, Job.url, Job.title, Job.company, Job.location, Job.created_at).order_by(
-            Job.created_at.asc(), Job.id.asc()
-        )
+        select(*said, Job.created_at).order_by(Job.created_at.asc(), Job.id.asc())
     )
-    for job_id, url, title, company, location, created_at in captures:
-        key = seen_key(title=title, company=company, location=location, url=url)
-        keys[job_id] = key
-        first_seen.setdefault(key, as_utc(created_at))
+    for title, company, location, url, created_at in captures:
+        text = (title, company, location, url)
+        if text not in keys:
+            keys[text] = seen_key(title=title, company=company, location=location, url=url)
+        first_seen.setdefault(keys[text], as_utc(created_at))
 
-    results: list[SearchMatches] = []
     for search in searches:
-        matching_ids = await session.scalars(
-            select(Job.id)
+        acknowledged = set(
+            await session.scalars(
+                select(SavedSearchSeen.seen_key).where(SavedSearchSeen.saved_search_id == search.id)
+            )
+        )
+        # The key comes from the row that passed the filters, not from an earlier read of the
+        # same id: the row can change in between, and a key of a job that does not match must
+        # never be acknowledged.
+        rows = await session.execute(
+            select(Job.id, *said, Job.created_at)
             .where(*build_conditions(search_filters(search, now=now)))
             .order_by(Job.created_at.asc(), Job.id.asc())
         )
-        shown: dict[str, int] = {}
-        for job_id in matching_ids:
-            # A job committed after the captures were read is picked up by the next read.
-            if job_id in keys:
-                shown.setdefault(keys[job_id], job_id)
+        matches: dict[str, Match] = {}
+        for job_id, title, company, location, url, created_at in rows:
+            key = keys.get((title, company, location, url)) or seen_key(
+                title=title, company=company, location=location, url=url
+            )
+            if key not in matches:
+                matches[key] = Match(key, job_id, first_seen.get(key, as_utc(created_at)))
         matching = sorted(
-            (Match(key, job_id, first_seen[key]) for key, job_id in shown.items()),
-            key=lambda match: (match.first_seen, match.job_id),
-            reverse=True,
+            matches.values(), key=lambda match: (match.first_seen, match.job_id), reverse=True
         )
-        seen = acknowledged[search.id]
-        results.append(
-            SearchMatches(matching, [match for match in matching if match.seen_key not in seen])
-        )
-    return results
+        new = [match for match in matching if match.seen_key not in acknowledged]
+        yield search, SearchMatches(matching, new)
+
+
+async def find_matches(
+    session: AsyncSession, search: SavedSearch, *, now: datetime
+) -> SearchMatches:
+    """Evaluate one saved search, see :func:`iter_matches`."""
+
+    [(_, matches)] = [item async for item in iter_matches(session, [search], now=now)]
+    return matches
 
 
 async def load_matches(session: AsyncSession, matches: Sequence[Match]) -> list[tuple[Job, Match]]:
@@ -370,7 +373,7 @@ async def list_new_matches(
         The jobs with the counts over all matches.
     """
 
-    [matches] = await find_matches(session, [search], now=now)
+    matches = await find_matches(session, search, now=now)
     return NewMatchesPage(
         match_count=len(matches.matching),
         new_count=len(matches.new),
@@ -428,7 +431,7 @@ async def acknowledge(
     matching: set[str] = set()
     if missing:
         search = await get_saved_search(session, search_id)
-        [matches] = await find_matches(session, [search], now=now)
+        matches = await find_matches(session, search, now=now)
         matching = {match.seen_key for match in matches.matching}
     recorded = [key for key in missing if key in matching]
     await _record_seen(session, search_id, recorded, now=now)

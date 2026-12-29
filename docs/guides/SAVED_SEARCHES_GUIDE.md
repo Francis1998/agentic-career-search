@@ -160,7 +160,9 @@ Subscribe to `http://localhost:8000/saved-searches/1/feed.atom`. Its address sta
 you rename the search or edit the filters. The id of an entry is made from the job's key, so it
 does not change when the job is captured again and your reader shows the job once. Acknowledged
 jobs stay in the feed, because feed readers keep their own read state. The feed's own `updated`
-time is the time of the request, so that a reader also notices a job with a date in the past.
+time is the time of the request, so that a reader also notices a job with a date in the past. An
+entry is `published` when the job was first captured and `updated` when the capture it shows was
+made.
 
 The feed has the newest matches by the date a job was first captured, up to `limit`. An old job
 that starts to match today can be below that limit, so use `/new` as the complete list.
@@ -179,8 +181,8 @@ What it reads to you stays new until you acknowledge it through the HTTP API.
 ## Speed and limits
 
 - Every read goes through all stored jobs, like `GET /jobs?dedupe=true`. With 20,000 stored jobs
-  in SQLite on an Apple laptop, `/new` took 0.12 s, the same `GET /jobs?dedupe=true` request
-  0.12 s, and an overview of 20 saved searches 0.40 s.
+  in SQLite on an Apple laptop, `/new` took 0.08 s, the same `GET /jobs?dedupe=true` request
+  0.13 s, and an overview of 20 saved searches 0.45 s.
 - `/new` has no page token: to see more than 500 new jobs, acknowledge some first.
 - There are no user accounts in this app, so saved searches and acknowledgements are shared by
   everyone who can reach the API.

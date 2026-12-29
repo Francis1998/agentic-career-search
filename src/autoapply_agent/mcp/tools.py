@@ -148,8 +148,8 @@ from autoapply_agent.services.saved_searches import (
     MAX_SEEN_KEYS,
     SavedSearchNotFoundError,
     SearchMatches,
-    find_matches,
     get_saved_search,
+    iter_matches,
     list_new_matches,
     list_saved_searches,
 )
@@ -1618,10 +1618,9 @@ async def _list_saved_searches(session: AsyncSession, arguments: dict[str, Any])
     limit = _int_argument(arguments, "limit", DEFAULT_PAGE_SIZE)
     offset = _int_argument(arguments, "offset", 0)
     total, searches = await list_saved_searches(session, limit=limit, offset=offset)
-    evaluated = await find_matches(session, searches, now=utc_now())
     records = [
         _saved_search_record(search, matches)
-        for search, matches in zip(searches, evaluated, strict=True)
+        async for search, matches in iter_matches(session, searches, now=utc_now())
     ]
     structured: dict[str, Any] = {
         "total": total,

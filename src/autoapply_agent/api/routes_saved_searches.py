@@ -37,6 +37,7 @@ from autoapply_agent.services.saved_searches import (
     delete_saved_search,
     find_matches,
     get_saved_search,
+    iter_matches,
     list_new_matches,
     list_saved_searches,
     load_matches,
@@ -67,7 +68,7 @@ async def _load(session: AsyncSession, search_id: int) -> SavedSearch:
 async def _read(session: AsyncSession, search: SavedSearch) -> SavedSearchRead:
     """The response for one saved search, with its current counts."""
 
-    [matches] = await find_matches(session, [search], now=utc_now())
+    matches = await find_matches(session, search, now=utc_now())
     return SavedSearchRead.from_record(search, matches)
 
 
@@ -144,10 +145,9 @@ async def list_searches(
 
     total, searches = await list_saved_searches(session, limit=limit, offset=offset)
     response.headers["X-Total-Count"] = str(total)
-    evaluated = await find_matches(session, searches, now=utc_now())
     return [
         SavedSearchRead.from_record(search, matches)
-        for search, matches in zip(searches, evaluated, strict=True)
+        async for search, matches in iter_matches(session, searches, now=utc_now())
     ]
 
 
@@ -314,7 +314,7 @@ async def search_feed(
 
     search = await _load(session, search_id)
     now = utc_now()
-    [matches] = await find_matches(session, [search], now=now)
+    matches = await find_matches(session, search, now=now)
     # The renderer uses the posting URL only to derive the entry id.
     entries = [
         (job, PostingIdentity(url=f"urn:seen-key:{match.seen_key}", first_seen=match.first_seen))
@@ -332,7 +332,7 @@ async def search_feed(
         self_url=str(request.url),
         fallback_link=fallback_link,
         generated_at=now,
-        # A back-dated job or an edit changes the feed without adding a newer entry.
-        always_updated=True,
+        # A back-dated job, an edit or hours_old changes the feed without adding a newer job.
+        track_captures=True,
     )
     return Response(content=document, media_type=ATOM_MEDIA_TYPE)

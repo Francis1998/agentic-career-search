@@ -10,11 +10,13 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import Job, Run, SavedSearch, SavedSearchSeen
 from autoapply_agent.schemas.saved_searches import SavedSearchFilters
+from autoapply_agent.services.job_export import rfc3339
 from autoapply_agent.services.saved_searches import (
     MAX_SAVED_SEARCHES,
     acknowledge,
@@ -186,7 +188,7 @@ def test_hours_old_is_counted_back_from_each_read(client: TestClient) -> None:
 
     async def later(session: Any) -> int:
         search = await get_saved_search(session, search_id)
-        [matches] = await find_matches(session, [search], now=NOW + timedelta(hours=5))
+        matches = await find_matches(session, search, now=NOW + timedelta(hours=5))
         return len(matches.matching)
 
     assert _new_ids(client, search_id) == [job_id]
@@ -516,7 +518,7 @@ def test_a_job_replaced_during_the_read_is_not_returned_with_the_old_key(
 
     async def read(session: Any) -> list[str]:
         search = await get_saved_search(session, search_id)
-        [matches] = await find_matches(session, [search], now=NOW)
+        matches = await find_matches(session, search, now=NOW)
         assert [match.job_id for match in matches.new] == [first]
         await session.execute(delete(Job).where(Job.id == first))
         job = {"title": "Fresh", "company": "Acme", "location": "Remote", "url": "https://x/2"}
@@ -526,6 +528,33 @@ def test_a_job_replaced_during_the_read_is_not_returned_with_the_old_key(
 
     assert _db(client, read) == []
     assert [job["title"] for job in _new(client, search_id)["jobs"]] == ["Fresh", "Old"]
+
+
+def test_a_job_edited_during_the_read_is_marked_under_what_it_says_now(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old text does not match the search, so its key must not be acknowledged."""
+
+    [job_id] = _capture(client, {"title": "Go"})
+    execute = AsyncSession.execute
+
+    async def edit_after_the_first_read(
+        self: Any, statement: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        result = await execute(self, statement, *args, **kwargs)
+        if getattr(statement, "is_select", False) and "jobs" in str(statement):
+            rename = update(Job).where(Job.id == job_id).values(title="Python")
+            await execute(self, rename.execution_options(synchronize_session=False))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "execute", edit_after_the_first_read)
+        search_id = _save(client, filters={"q": "python"}, mark_existing_seen=True)
+    assert _new_ids(client, search_id) == []
+
+    client.patch(f"/saved-searches/{search_id}", json={"filters": {}})
+    [other] = _capture(client, {"title": "Go"}, run_id="run-2")
+    assert _new_ids(client, search_id) == [other]
 
 
 # ---------------------------------------------------------------------------
@@ -697,3 +726,20 @@ def test_feed_is_marked_updated_when_a_backdated_job_arrives(client: TestClient)
     before = updated()
     _capture(client, {"title": "Two", "created_at": NOW - timedelta(days=3)})
     assert updated() > before
+
+
+def test_feed_entry_is_marked_updated_when_it_shows_another_capture(client: TestClient) -> None:
+    pay = {"salary_min_annual": 1, "salary_max_annual": 2, "salary_currency": "USD"}
+    _capture(client, {"title": "One", "created_at": NOW - timedelta(days=2)})
+    _capture(client, {"title": "One", "created_at": NOW, **pay}, run_id="run-2")
+    search_id = _save(client)
+
+    def entry() -> list[str | None]:
+        [found] = _feed(client, search_id).iter(f"{ATOM}entry")
+        return [found.findtext(f"{ATOM}{name}") for name in ("id", "published", "updated")]
+
+    entry_id, published, updated = entry()
+    client.patch(f"/saved-searches/{search_id}", json={"filters": {"has_salary": True}})
+
+    assert updated == published == rfc3339(NOW - timedelta(days=2))
+    assert entry() == [entry_id, published, rfc3339(NOW)]
