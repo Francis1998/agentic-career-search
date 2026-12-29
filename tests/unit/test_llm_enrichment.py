@@ -325,6 +325,77 @@ def test_claude_rejects_unfinished_or_unexpected_stops_with_text(
     assert _enrich(Settings(LLM_PROVIDER="claude", CLAUDE_API_KEY="test-key")) is None
 
 
+@pytest.mark.parametrize(
+    ("provider", "stop_reason"),
+    [
+        ("gpt", "length"),
+        ("gpt", "content_filter"),
+        ("gpt", None),
+        ("kimi", "length"),
+        ("gemini", "MAX_TOKENS"),
+        ("gemini", "SAFETY"),
+        ("gemini", None),
+    ],
+)
+def test_unfinished_replies_with_text_are_discarded(
+    monkeypatch: MonkeyPatch, provider: str, stop_reason: str | None
+) -> None:
+    """A reply cut off or blocked mid-sentence must not be saved as the job's summary."""
+
+    text = "Strong fit, but the role requires"
+    _capture_requests(
+        monkeypatch,
+        {
+            "choices": [{"finish_reason": stop_reason, "message": {"content": text}}],
+            "candidates": [{"finishReason": stop_reason, "content": {"parts": [{"text": text}]}}],
+        },
+    )
+
+    assert _enrich(_settings_with_key(provider)) is None
+
+
+@pytest.mark.parametrize("provider", ["gpt", "kimi", "gemini"])
+@pytest.mark.parametrize("entry", [None, "text", 7, ["text"], {}])
+def test_malformed_reply_entries_leave_the_deterministic_result(
+    monkeypatch: MonkeyPatch, provider: str, entry: object
+) -> None:
+    """A malformed HTTP 200 reply yields no summary; it never raises into the worker."""
+
+    _capture_requests(monkeypatch, {"choices": [entry], "candidates": [entry]})
+
+    assert _enrich(_settings_with_key(provider)) is None
+
+
+@pytest.mark.parametrize("provider", ["gpt", "kimi", "gemini"])
+def test_finished_replies_are_kept(monkeypatch: MonkeyPatch, provider: str) -> None:
+    """The providers' normal end of a reply is accepted."""
+
+    _capture_requests(
+        monkeypatch,
+        {
+            "choices": [{"finish_reason": "stop", "message": {"content": "Strong fit."}}],
+            "candidates": [
+                {"finishReason": "STOP", "content": {"parts": [{"text": "Strong fit."}]}}
+            ],
+        },
+    )
+
+    result = _enrich(_settings_with_key(provider))
+
+    assert result is not None and result.summary == "Strong fit."
+
+
+def _settings_with_key(provider: str) -> Settings:
+    """Return settings that select ``provider`` and give every provider a test key."""
+
+    return Settings(
+        LLM_PROVIDER=provider,
+        OPENAI_API_KEY="test-key",
+        KIMI_API_KEY="test-key",
+        GEMINI_API_KEY="test-key",
+    )
+
+
 def test_claude_completed_turn_uses_only_visible_text(monkeypatch: MonkeyPatch) -> None:
     """Ignore non-text blocks even if they carry a text field."""
 

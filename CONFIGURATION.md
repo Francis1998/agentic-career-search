@@ -227,5 +227,9 @@ Client configuration examples: [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP
   [stop reason](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons),
   only `end_turn` is accepted. A truncated or refused reply leaves the deterministic
   result intact, even if the HTTP 200 response contains partial text.
+- GPT, Kimi and Gemini replies follow the same rule: only a reply that ends with
+  `finish_reason: "stop"` (Gemini: `finishReason: "STOP"`) becomes the summary. A reply
+  cut off at the output limit or stopped by a content filter is discarded. A gateway that
+  reports no reason at all is still accepted.
 - Kimi K2 models are retiring by the end of December 2026 and closed to new users on
   2026-10-31; use a K3 model such as `kimi-k3.1-pro`.
