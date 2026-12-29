@@ -145,7 +145,7 @@ class LLMEnrichmentService:
             body = response.json()
         candidate = body["candidates"][0]
         # Text can precede a stop such as MAX_TOKENS or SAFETY; only STOP completes it.
-        if candidate.get("finishReason", "STOP") != "STOP":
+        if "finishReason" in candidate and candidate["finishReason"] != "STOP":
             return None
         parts = candidate["content"]["parts"]
         summary = self._extract_text_from_parts(parts)
@@ -248,7 +248,7 @@ class LLMEnrichmentService:
             body = response.json()
         choice = body["choices"][0]
         # Gateways can omit the reason; a cut-off or filtered reply reports another one.
-        if choice.get("finish_reason", "stop") != "stop":
+        if "finish_reason" in choice and choice["finish_reason"] != "stop":
             return None
         summary = self._normalize_text(choice["message"]["content"])
         if not summary:

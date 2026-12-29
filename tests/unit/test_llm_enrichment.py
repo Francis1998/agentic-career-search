@@ -349,6 +349,18 @@ def test_unfinished_replies_with_text_are_discarded(
 
 
 @pytest.mark.parametrize("provider", ["gpt", "kimi", "gemini"])
+@pytest.mark.parametrize("entry", [None, "text", 7, ["text"], {}])
+def test_malformed_reply_entries_leave_the_deterministic_result(
+    monkeypatch: MonkeyPatch, provider: str, entry: object
+) -> None:
+    """A malformed HTTP 200 reply yields no summary; it never raises into the worker."""
+
+    _capture_requests(monkeypatch, {"choices": [entry], "candidates": [entry]})
+
+    assert _enrich(_settings_with_key(provider)) is None
+
+
+@pytest.mark.parametrize("provider", ["gpt", "kimi", "gemini"])
 def test_finished_replies_are_kept(monkeypatch: MonkeyPatch, provider: str) -> None:
     """The providers' normal end of a reply is accepted."""
 
