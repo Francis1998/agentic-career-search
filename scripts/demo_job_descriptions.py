@@ -12,7 +12,6 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from fastapi.testclient import TestClient
-from generate_demo_gif import TranscriptDeck, _render_transcript_gif
 
 from autoapply_agent.core.config import Settings
 from autoapply_agent.main import create_app
@@ -98,6 +97,9 @@ def main() -> None:
     lines = run_demo()
     print("\n".join(lines))
     if args.render:
+        # Pillow is a development dependency; the text demo must run without it.
+        from generate_demo_gif import TranscriptDeck, _render_transcript_gif
+
         deck = TranscriptDeck(
             output_filename="job-descriptions.gif",
             transcript=Path("docs/guides/JOB_DESCRIPTIONS_DEMO_TRANSCRIPT.txt"),

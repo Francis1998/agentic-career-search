@@ -773,6 +773,15 @@ def _description_of(value: object) -> object:
             "Run Kubernetes clusters.\nPython\nTerraform",
         ),
         ("&lt;p&gt;R&amp;amp;D in Go&lt;/p&gt;", "R&D in Go"),
+        (
+            "&amp;lt;p&amp;gt;Go&amp;lt;/p&amp;gt;&amp;lt;p&amp;gt;Rust&amp;lt;/p&amp;gt;",
+            "Go\nRust",
+        ),
+        (f'<img src="{"A" * 11_000}"><p>Kafka</p>', "Kafka"),
+        ("<style>p{}</style><p>Latency < 5 ms, R&D</p>", "Latency < 5 ms, R&D"),
+        ("&lt;script&gt;x()&lt;/script&gt;&lt;p&gt;Go&lt;/p&gt;", "Go"),
+        ("Python<br>Go &lt; 1.30", "Python\nGo < 1.30"),
+        ("<div>" * 3_000 + "Python", "Python"),
         (["Python", " ", "Kafka"], "Python\nKafka"),
         ("Python\tand\r\nKafka\u0000\ud83d", "Python and\nKafka"),
         ("x" * 20_000, "x" * 10_000),
@@ -780,7 +789,11 @@ def _description_of(value: object) -> object:
         ({"text": "Python"}, None),
         (None, None),
     ],
-    ids=["html", "escaped", "list", "control", "long", "blank", "object", "absent"],
+    ids=[
+        *("html", "escaped", "twice-escaped", "long-attribute", "style"),
+        *("escaped-script", "less-than", "nested"),
+        *("list", "control", "long", "blank", "object", "absent"),
+    ],
 )
 def test_jsonld_keeps_a_bounded_plain_text_description(value: object, expected: object) -> None:
     """The posting's own text is kept for matching; an unusable one adds no key."""
