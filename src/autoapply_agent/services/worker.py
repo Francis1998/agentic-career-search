@@ -7,7 +7,6 @@ import logging
 from collections.abc import Mapping
 
 from sqlalchemy import Select, select, update
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autoapply_agent.adapters.base import CareerSourceAdapter, SourceAdapterError
@@ -81,6 +80,11 @@ class InProcessWorker:
         if self._task is not None and not self._task.done():
             return
         self._stop_event.clear()
+        # Before the scheduler starts: a missed fire must not be skipped for a dead run.
+        try:
+            await self._end_interrupted_runs()
+        except Exception:
+            logger.exception("interrupted run check failed; the worker loop retries it")
         self._task = asyncio.create_task(self._run_loop(), name="autoapply-worker")
 
     async def stop(self) -> None:
@@ -135,7 +139,7 @@ class InProcessWorker:
                 async with self._session_factory() as session:
                     await refresh_run(session, run_id, now=utc_now())
                     await session.commit()
-            except (SQLAlchemyError, OSError) as exc:  # some drivers raise a bare OSError
+            except Exception as exc:  # drivers raise their own errors while connecting
                 logger.warning("run_refresh_failed run_id=%s error=%s", run_id, type(exc).__name__)
 
     async def _process_one_queued_run(self) -> bool:
@@ -263,6 +267,7 @@ class InProcessWorker:
             seen_urls: URLs already persisted for this run (cross-source dedup).
         """
 
+        await self._confirm_active(session, run.id)
         adapter = self._adapters.get(SourceType(source_config.source_type))
         if adapter is None:
             await append_run_event(

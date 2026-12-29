@@ -21,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.adapters.base import JobCandidate, SourceAdapterError
 from autoapply_agent.adapters.jsonld import JsonLdAdapter
+from autoapply_agent.api.routes_runs import cancel_run
 from autoapply_agent.core.config import Settings
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.base import Base
-from autoapply_agent.db.models import Job, Run, RunSchedule, RunStatus
+from autoapply_agent.db.models import Job, Run, RunEvent, RunSchedule, RunStatus
 from autoapply_agent.db.session import create_engine, create_session_factory
 from autoapply_agent.main import create_app
+from autoapply_agent.services import runs as runs_module
 from autoapply_agent.services import worker as worker_module
 from autoapply_agent.services.llm_enrichment import LLMEnrichmentService
 from autoapply_agent.services.runs import INTERRUPTED_AFTER, end_interrupted_runs
@@ -49,7 +51,9 @@ def _settings(database_url: str) -> Settings:
     )
 
 
-async def _leave_interrupted_run(database_url: str, *, cancel_requested: bool) -> None:
+async def _leave_interrupted_run(
+    database_url: str, *, cancel_requested: bool, next_fire: timedelta = timedelta(hours=1)
+) -> None:
     """Store what a process killed ten minutes ago leaves behind, and the run's schedule."""
 
     engine = create_engine(database_url)
@@ -78,7 +82,7 @@ async def _leave_interrupted_run(database_url: str, *, cancel_requested: bool) -
                 overlap_policy="skip",
                 last_run_id=RUN_ID,
                 last_fired_at=stopped_at,
-                next_run_at=utc_now() + timedelta(hours=1),
+                next_run_at=utc_now() + next_fire,
                 created_at=stopped_at,
                 updated_at=stopped_at,
             )
@@ -182,22 +186,25 @@ def _patch_fetch(
 def test_slow_run_is_safe_while_its_worker_refreshes_it(
     sqlite_database_url: str, monkeypatch: MonkeyPatch
 ) -> None:
-    """Another worker leaves it alone, also after a refresh that could not connect."""
+    """Another worker leaves it alone, also after refreshes that could not connect."""
 
     ended: list[str] = []
     refresh_run = worker_module.refresh_run
-    failures = [ConnectionRefusedError("database is restarting")]
+    failures: list[Exception] = []
 
-    async def refresh_after_one_failure(*args: Any, **kwargs: Any) -> bool:
+    async def refresh_after_failures(*args: Any, **kwargs: Any) -> bool:
         if failures:
             raise failures.pop()
         return await refresh_run(*args, **kwargs)
 
     async def another_worker_checks() -> None:
+        # Armed only now: during the fetch, nothing but the periodic refresh runs.
+        # asyncpg raises both kinds as they are, not as SQLAlchemy errors.
+        failures.extend([ConnectionRefusedError("no server"), Exception("server is starting up")])
         ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0.5))
 
     monkeypatch.setattr(worker_module, "HEARTBEAT_SECONDS", 0.02)
-    monkeypatch.setattr(worker_module, "refresh_run", refresh_after_one_failure)
+    monkeypatch.setattr(worker_module, "refresh_run", refresh_after_failures)
     _patch_fetch(monkeypatch, another_worker_checks)
 
     run, events, jobs = _run_with_one_job(sqlite_database_url)
@@ -208,7 +215,15 @@ def test_slow_run_is_safe_while_its_worker_refreshes_it(
 
 @pytest.mark.parametrize(
     "moment",
-    ["fetch", "empty-fetch", "source-error", "worker-error", "enrichment", "completion"],
+    [
+        "source-start",
+        "fetch",
+        "empty-fetch",
+        "source-error",
+        "worker-error",
+        "enrichment",
+        "completion",
+    ],
 )
 def test_worker_leaves_a_run_that_another_one_ended(
     sqlite_database_url: str, monkeypatch: MonkeyPatch, moment: str
@@ -221,7 +236,7 @@ def test_worker_leaves_a_run_that_another_one_ended(
         ended.extend(await _end_as_another_worker(sqlite_database_url, refresh_wait=0))
 
     async def during_fetch() -> None:
-        if moment not in ("enrichment", "completion"):
+        if moment not in ("source-start", "enrichment", "completion"):
             await end_elsewhere()
         if moment == "source-error":
             raise SourceAdapterError("timeout while suspended")
@@ -239,13 +254,13 @@ def test_worker_leaves_a_run_that_another_one_ended(
     ) -> bool:
         stop = await cancel_if_requested(self, session, run)
         stored = await session.scalar(select(Job.id).where(Job.run_id == run.id))
-        if stored is not None and not ended:
+        if (stored is not None or moment == "source-start") and not ended:
             await end_elsewhere()
         return stop
 
     _patch_fetch(monkeypatch, during_fetch, jobs=0 if moment == "empty-fetch" else 1)
     monkeypatch.setattr(LLMEnrichmentService, "enrich_job_decision", enrich_job_decision)
-    if moment == "completion":
+    if moment in ("source-start", "completion"):
         monkeypatch.setattr(InProcessWorker, "_cancel_if_requested", end_after_the_last_check)
 
     run, events, jobs = _run_with_one_job(sqlite_database_url, enrichment=moment == "enrichment")
@@ -273,3 +288,74 @@ def test_cancelling_does_not_make_a_dead_worker_look_alive(sqlite_database_url: 
         assert client.post(f"/runs/{RUN_ID}/cancel").json()["status"] == "cancel_requested"
 
     assert asyncio.run(check()) == [RUN_ID]
+
+
+def test_missed_fire_after_a_restart_is_not_skipped_for_the_interrupted_run(
+    sqlite_database_url: str, monkeypatch: MonkeyPatch
+) -> None:
+    """The first scheduler tick must come after the interrupted run was ended."""
+
+    missed = timedelta(minutes=-5)
+    asyncio.run(
+        _leave_interrupted_run(sqlite_database_url, cancel_requested=False, next_fire=missed)
+    )
+
+    async def slow_check(*args: Any, **kwargs: Any) -> list[str]:
+        await asyncio.sleep(0.3)
+        return await end_interrupted_runs(*args, **kwargs)
+
+    monkeypatch.setattr(worker_module, "end_interrupted_runs", slow_check)
+    settings = _settings(sqlite_database_url).model_copy(update={"enable_scheduler": True})
+    history: list[dict[str, Any]] = []
+    with TestClient(create_app(settings)) as client:
+        for _ in range(60):
+            history = client.get("/schedules/1/history").json()
+            if history:
+                break
+            time.sleep(0.05)
+
+    assert [event["kind"] for event in history] == ["fired"]
+
+
+async def test_cancel_during_the_check_is_recorded_as_cancelled(
+    sqlite_database_url: str, monkeypatch: MonkeyPatch
+) -> None:
+    await _leave_interrupted_run(sqlite_database_url, cancel_requested=False)
+    engine = create_engine(sqlite_database_url)
+    factory = create_session_factory(engine)
+    finish_run = runs_module.finish_run
+
+    async def finish_after_a_cancel(*args: Any, **kwargs: Any) -> bool:
+        monkeypatch.setattr(runs_module, "finish_run", finish_run)
+        async with factory() as other:
+            await cancel_run(RUN_ID, other)
+        return await finish_run(*args, **kwargs)
+
+    async def check() -> list[str]:
+        async with factory() as session:
+            ended = await end_interrupted_runs(session, now=utc_now())
+            await session.commit()
+        return ended
+
+    monkeypatch.setattr(runs_module, "finish_run", finish_after_a_cancel)
+    first, second = await check(), await check()
+    async with factory() as session:
+        status = await session.scalar(select(Run.status))
+        events = list(await session.scalars(select(RunEvent.event_type).order_by(RunEvent.id)))
+    await engine.dispose()
+
+    assert (first, second, status) == ([], [RUN_ID], "cancelled")
+    assert events == ["run.cancel_requested", "run.cancelled"]
+
+
+async def test_delayed_refresh_does_not_move_the_sign_of_life_back(
+    sqlite_database_url: str,
+) -> None:
+    await _leave_interrupted_run(sqlite_database_url, cancel_requested=False)
+    engine = create_engine(sqlite_database_url)
+    async with create_session_factory(engine)() as session:
+        now = utc_now()
+        assert await runs_module.refresh_run(session, RUN_ID, now=now)
+        assert await runs_module.refresh_run(session, RUN_ID, now=now - INTERRUPTED_AFTER * 2)
+        assert await end_interrupted_runs(session, now=now) == []
+    await engine.dispose()

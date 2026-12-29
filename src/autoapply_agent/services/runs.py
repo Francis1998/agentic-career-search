@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, case, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from autoapply_agent.db.models import Run, RunStatus
@@ -70,7 +70,8 @@ async def refresh_run(session: AsyncSession, run_id: str, *, now: datetime) -> b
     refreshed = await session.scalar(
         update(Run)
         .where(Run.id == run_id, Run.status.in_(PROCESSING_STATUSES))
-        .values(updated_at=now)
+        # ``now`` can be old by the time a row lock is granted: never move the time back.
+        .values(updated_at=case((Run.updated_at < now, now), else_=Run.updated_at))
         .returning(Run.id)
         .execution_options(synchronize_session=False)
     )
@@ -142,8 +143,10 @@ async def end_interrupted_runs(session: AsyncSession, *, now: datetime) -> list[
             status, event_type = RunStatus.FAILED, "run.failed"
             message = "Run interrupted: its worker stopped before the run finished"
         error_message = None if cancel_requested else message
+        # A cancel requested since the SELECT changes the result: leave it to the next check.
+        unchanged = Run.cancel_requested.is_(cancel_requested)
         if not await finish_run(
-            session, run_id, status, not_refreshed, now=now, error_message=error_message
+            session, run_id, status, not_refreshed, unchanged, now=now, error_message=error_message
         ):
             continue
         payload: dict[str, object] = {
