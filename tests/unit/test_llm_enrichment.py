@@ -81,7 +81,7 @@ def test_enrichment_returns_none_when_gpt_key_missing() -> None:
 
 
 def test_settings_defaults_use_the_current_model_stack() -> None:
-    """Default models track the verified current provider line-ups (2026-11)."""
+    """Default models track the verified current provider line-ups (2026-12)."""
 
     settings = Settings(APP_NAME="test", DATABASE_URL="sqlite+aiosqlite:///./test.db")
 
@@ -89,7 +89,7 @@ def test_settings_defaults_use_the_current_model_stack() -> None:
     assert settings.openai_reasoning_effort == "none"
     assert settings.claude_model == "claude-haiku-5-5"
     assert settings.claude_effort == "low"
-    assert settings.gemini_model == "gemini-3.8-flash"
+    assert settings.gemini_model == "gemini-helium"
     assert settings.kimi_model == "kimi-k3.1-pro"
     assert settings.kimi_base_url == "https://api.moonshot.ai/v1"
 
@@ -426,10 +426,8 @@ def test_gemini_3_requests_use_thinking_level_instead_of_sampling(
         monkeypatch, {"candidates": [{"content": {"parts": [{"text": "Fit."}]}}]}
     )
 
-    _enrich(Settings(LLM_PROVIDER="gemini", GEMINI_API_KEY="test-key"))
-    _enrich(
-        Settings(LLM_PROVIDER="gemini", GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-2.5-flash")
-    )
+    for model in ("gemini-3.8-flash", "gemini-2.5-flash"):
+        _enrich(Settings(LLM_PROVIDER="gemini", GEMINI_API_KEY="test-key", GEMINI_MODEL=model))
 
     current, legacy = (payload["generationConfig"] for payload in captured)
     assert isinstance(current, dict) and isinstance(legacy, dict)
@@ -466,6 +464,19 @@ def test_gemini_4_requests_think_low_without_a_small_output_cap(
     assert config["thinkingConfig"] == {"thinkingLevel": "LOW"}
     assert "maxOutputTokens" not in config
     assert {"temperature", "topP", "topK"}.isdisjoint(config)
+
+
+def test_the_default_gemini_model_gets_the_gemini_4_request(monkeypatch: MonkeyPatch) -> None:
+    """Without ``GEMINI_MODEL``, enrichment calls Helium with low thinking and no small cap."""
+
+    captured = _capture_requests(
+        monkeypatch, {"candidates": [{"content": {"parts": [{"text": "Fit."}]}}]}
+    )
+
+    result = _enrich(Settings(LLM_PROVIDER="gemini", GEMINI_API_KEY="test-key"))
+
+    assert result is not None and result.model == "gemini-helium"
+    assert captured[0]["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "LOW"}}
 
 
 def test_gemini_thought_summary_parts_do_not_leak_into_enrichment_summary(

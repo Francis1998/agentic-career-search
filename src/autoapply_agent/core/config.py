@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=12.0, alias="LLM_TIMEOUT_SECONDS")
 
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-3.8-flash", alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-helium", alias="GEMINI_MODEL")
 
     kimi_api_key: str | None = Field(default=None, alias="KIMI_API_KEY")
     kimi_model: str = Field(default="kimi-k3.1-pro", alias="KIMI_MODEL")

@@ -22,7 +22,7 @@ copy or edit `.env.example` for the demo.
 | `LLM_PROVIDER` | `gemini` | Active LLM provider: `gemini`, `kimi`, `claude`, `gpt` |
 | `LLM_TIMEOUT_SECONDS` | `12.0` | LLM API timeout in seconds |
 | `GEMINI_API_KEY` | _empty_ | Gemini API key |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) keep Google's default output limit. `gemini-4-argon` is deprecated but still accepted: from 2026-12-15 Google serves it with `gemini-4-carbon` ([model lifecycle](#model-lifecycle-verified-2026-12-06)) |
+| `GEMINI_MODEL` | `gemini-helium` | Gemini model; Gemini 3+ models get `thinkingLevel: LOW`, and Gemini 4 models (`gemini-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) keep Google's default output limit. `gemini-4-argon` is deprecated but still accepted: from 2026-12-15 Google serves it with `gemini-4-carbon` ([model lifecycle](#model-lifecycle-verified-2026-12-06)) |
 | `KIMI_API_KEY` | _empty_ | Kimi (Moonshot) API key |
 | `KIMI_MODEL` | `kimi-k3.1-pro` | Kimi model; K3 models get `reasoning_effort: low` |
 | `KIMI_BASE_URL` | `https://api.moonshot.ai/v1` | Kimi base URL (`https://api.moonshot.cn/v1` for mainland-China accounts) |
@@ -66,8 +66,8 @@ ENABLE_WORKER=true
 LLM_ENABLE_ENRICHMENT=true
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-3.8-flash
-# GEMINI_MODEL=gemini-helium       # newer general-purpose model; 2x the price through 2026-12-31, then equal
+GEMINI_MODEL=gemini-helium
+# GEMINI_MODEL=gemini-3.8-flash    # the default before 2026-12-31; same price as Helium from 2027-01-01
 # GEMINI_MODEL=gemini-4-neon       # near-Carbon quality at a lower cost per task; paid tier only
 # GEMINI_MODEL=gemini-4-carbon     # strongest reasoning; paid tier only; replaces the deprecated gemini-4-argon
 ```
@@ -143,8 +143,13 @@ and Google's [Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-h
   It also accepts `minimal` thinking; enrichment uses `LOW`, the lowest level that every
   current Gemini text model accepts. `gemini-4-hydrogen` still works and has no announced
   shutdown date.
-- `gemini-3.8-flash` stays the default: through 2026-12-31 it costs $0.75 input and $3.75
-  output per 1M tokens, half of Helium. From 2027-01-01 both cost $1.50 and $7.50.
+- `gemini-helium` is the default since 2026-12-31. The default was `gemini-3.8-flash` while
+  it cost half as much. Its introductory price ($0.75 input and $3.75 output per 1M tokens)
+  ends on 2026-12-31, and from 2027-01-01 [both cost $1.50 and $7.50](https://aistudio.google.com/docs/pricing).
+  Google describes Helium as its model for high-volume work. We have not compared the
+  summaries of the two. Set `GEMINI_MODEL=gemini-3.8-flash` to keep the old model, which
+  also keeps the 1,024-token output cap: Helium counts thinking and reply together, so its
+  requests carry no such cap and one long reply can cost more.
 - Gemini 4 Neon sits between Gemini Helium and Gemini 4 Carbon and is paid tier only:
   with a free-tier key, the request fails and enrichment falls back to deterministic-only
   output. Batch and Flex cost $1.50 / $7.50 per 1M tokens, Priority $5.40 / $27.

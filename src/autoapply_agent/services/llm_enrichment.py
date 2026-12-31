@@ -28,7 +28,7 @@ def _gemini_generation(model: str) -> int:
     """Return the major Gemini generation of a model id.
 
     Args:
-        model: Gemini model id, such as ``gemini-3.8-flash`` or ``gemini-helium``.
+        model: Gemini model id, such as ``gemini-helium`` or ``gemini-3.8-flash``.
 
     Returns:
         The generation number, or 0 when the id does not tell (``gemini-flash-latest``).

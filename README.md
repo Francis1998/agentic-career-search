@@ -336,7 +336,7 @@ implemented adapters and their defaults. The application agenda uses none of the
 |---|---|---|---|
 | [OpenAI](https://developers.openai.com/api/docs/models) | `gpt` | `gpt-6-luna` | Chat Completions without tools; `reasoning_effort` from `OPENAI_REASONING_EFFORT` (`none`, so `temperature` is allowed); `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol` and `gpt-6-astra` always reason, so they get `low` instead of `none` / `minimal` and no `temperature` |
 | [Anthropic](https://platform.claude.com/docs/en/models/overview) | `claude` | `claude-haiku-5-5` | Messages API; `output_config.effort` from `CLAUDE_EFFORT` (`low`); no sampling parameters. Only visible text counts; truncated or refused replies are discarded. |
-| [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-3.8-flash` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4, including `gemini-helium`, keeps Google's default output limit; no sampling parameters |
+| [Google](https://aistudio.google.com/docs/models) | `gemini` | `gemini-helium` | `generateContent`; `thinkingLevel: LOW` on Gemini 3+ (required on Gemini 4); Gemini 4, including `gemini-helium`, keeps Google's default output limit; no sampling parameters |
 | [Moonshot Kimi](https://platform.kimi.ai/docs/api/models-overview.md) | `kimi` | `kimi-k3.1-pro` | OpenAI-compatible; `reasoning_effort: low`; `temperature` is fixed at 1.0 by K3 and never sent |
 
 <details>
@@ -355,9 +355,9 @@ implemented adapters and their defaults. The application agenda uses none of the
   unless your organization qualifies for zero data retention on that model.
 - Google: `gemini-3.5-flash-lite` (cheapest),
   [`gemini-helium`](https://aistudio.google.com/docs/whats-new-gemini-helium)
-  (GA 2026-12-18; Google's general-purpose model and the successor of `gemini-4-hydrogen`
-  at the same price; twice the price of Gemini 3.8 Flash until that model's introductory
-  rate ends on 2026-12-31),
+  (GA 2026-12-18; the default here since 2026-12-31 and the successor of
+  `gemini-4-hydrogen`), `gemini-3.8-flash` (the previous default; the same price as Helium
+  once its introductory rate ends on 2026-12-31),
   [`gemini-4-neon`](https://aistudio.google.com/docs/whats-new-gemini-4-neon) (GA
   2026-11-18; between Helium and Carbon, with quality close to Carbon at a lower token
   cost per task; paid tier only),
