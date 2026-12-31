@@ -282,6 +282,24 @@ a job as seen. Errors are `{"detail": ...}`; invalid input is the standard `422`
 
 Details: [Saved Searches Guide](guides/SAVED_SEARCHES_GUIDE.md).
 
+## Closed postings
+
+Whether postings are still on their Greenhouse or Lever board, from the complete lists that runs
+recorded. Both requests are read-only: nothing is fetched and no application is changed.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/applications/postings` | Unarchived applications whose posting has `status` (default `gone`), furthest stage first: `{total, checked, counts, applications: [{application_id, stage, job_id, title, company, url, status, reason, posting}]}`. `stage` is repeatable (default `saved`, `applied`, `interview`), `limit` 1–200 (default 50), `offset` |
+| `GET` | `/jobs/lifecycle` | Postings of the recorded boards, newest first: `{postings, next_before_id}`. Filters `status`, `source_config_id`, `reposted`; `limit` 1–200 (default 50); `before_id` continues a page |
+
+- `status` is `open`, `gone` or `unknown`; `reason` says why.
+- `gone` needs two complete lists of the board without the posting, at least one hour apart.
+- `posting` is `null` if no complete list ever had the job, which is always so for other sources.
+- One `/jobs/lifecycle` request looks at 2,000 postings at most, so a filtered page can be short
+  while `next_before_id` is set. Times are UTC.
+
+Details: [Closed Postings Guide](guides/CLOSED_POSTINGS_GUIDE.md).
+
 ## MCP (stdio)
 
 The same data is available read-only to AI assistants through the Model Context Protocol:
