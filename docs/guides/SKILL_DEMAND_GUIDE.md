@@ -13,12 +13,12 @@ Both only read the database. They use no LLM and no network, and the resume is n
 *A real session over 25 synthetic jobs. The full text is in
 [SKILL_DEMAND_DEMO_TRANSCRIPT.txt](SKILL_DEMAND_DEMO_TRANSCRIPT.txt).*
 
-> **Read this first.** Only the `jsonld` source adapter keeps a posting's description. The other
-> adapters read list pages and store the title, company, location and link, so for their jobs the
-> report reads titles only and undercounts most skills. The response tells you how many jobs that
-> affects (`jobs_without_description`), and `described_only=true` leaves them out. If a career
-> site publishes schema.org `JobPosting` data, register it with
-> [`source_type: "jsonld"`](../SUPPORTED_SOURCES.md) to get descriptions.
+> **Read this first.** Six source adapters keep a posting's description: `greenhouse`, `lever`,
+> `ashby`, `recruitee`, `workable` and `jsonld`. The others store the title, company, location and
+> link, so for their jobs the report reads titles only and undercounts most skills. The response
+> tells you how many jobs that affects (`jobs_without_description`), and `described_only=true`
+> leaves them out. If a career site publishes schema.org `JobPosting` data, register it with
+> [`source_type: "jsonld"`](../SUPPORTED_SOURCES.md#descriptions) to get descriptions.
 
 ## Contents
 
@@ -223,15 +223,17 @@ Use it to decide what to look at next in your own search. Do not quote it as a m
 
 ## Limits
 
-- Jobs captured by adapters other than `jsonld` have no description; see the note at the top.
+- Only six adapters keep descriptions; see the note at the top.
 - The lexicon is English and fixed. A skill it does not know is invisible.
 - At most 5,000 jobs are read. When more match, `scan_limit_reached` is `true` and `notes` says
   how many matched. A full scan with 4,000-character descriptions took about 1.8 seconds on an
-  Apple laptop with SQLite. With `dedupe=true`, duplicate detection also
+  Apple laptop with SQLite. Real Greenhouse descriptions are longer (7,200 characters on average
+  over 1,417 postings), which about doubles the time. With `dedupe=true`, duplicate detection also
   looks at the title, company, location and URL of every stored job, as `GET /jobs` does.
 - Of each job, the first 20,000 characters are read.
 - When copies of a posting collapse, the first capture is the one that is read, even if a later
-  copy has a description and the first has none.
+  copy has a description and the first has none. For postings that were first captured without
+  one, add `hours_old=24` or `run_id` to read the copies of a recent run.
 - The middle of a wide range is a rough number: $100,000 to $300,000 counts as $200,000.
 - An hourly rate is annualized as full-time work, which overstates part-time and short contracts.
 - There is no MCP tool, no trend over time and no list of skills that appear together.
@@ -240,7 +242,7 @@ Use it to decide what to look at next in your own search. Do not quote it as a m
 
 | What you see | Why, and what to do |
 |---|---|
-| Almost every job is in `jobs_without_description` | Expected for jobs captured by a run. Shares then describe titles |
+| Almost every job is in `jobs_without_description` | Expected for adapters that store titles only, and for postings first captured by an older version (see [Limits](#limits)). Shares then describe titles |
 | `described_only=true` returns nothing | None of the matching jobs has a description |
 | Every median is missing | Fewer than 5 jobs state pay in the chosen currency; look at `pay.jobs_by_currency` and try `pay_currency`. The 8-job feed of `scripts/seed_demo_jobs.py` has only 4 jobs with USD pay |
 | Fewer jobs than with `GET /jobs` | `dedupe` is on here by default |

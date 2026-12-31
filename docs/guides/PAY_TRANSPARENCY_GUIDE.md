@@ -127,8 +127,10 @@ for filtering and sorting, in four nullable, indexed `jobs` columns:
 2. **Description text.** When there is no usable structured pay, the posting's
    `description` (HTML or text) goes through the text extractor below.
 
-Every other adapter scrapes listing pages that carry no pay, so their jobs have none (all
-columns `NULL`) until they supply it. An adapter only has to set
+The `greenhouse`, `lever`, `ashby`, `recruitee` and `workable` adapters read pay from the
+[descriptions](../SUPPORTED_SOURCES.md#descriptions) they keep, by the same rules. Their separate
+salary fields are not read. Every other adapter scrapes listing pages that carry no pay, so
+their jobs have none (all columns `NULL`) until they supply it. An adapter only has to set
 `JobCandidate.compensation`; the worker stores the columns and `raw.compensation`.
 
 A range is dropped (`null`, never guessed) when the currency is missing or not ISO 4217,
@@ -184,6 +186,15 @@ open upper bound `$150k+`, `$45/hr+`, `$120k-$150k+`, `$120k +`; a `+` that adds
 (`US$100k - CA$120k`, `$100k - $120k EUR`: the whole range is dropped, never one end),
 unsupported dollar prefixes (`R$`, `NT$`), inverted ranges, Indian lakh grouping
 (`₹12,00,000`) and the ambiguous `¥` and `kr` symbols.
+
+An amount in brackets is also judged by the words before the bracket
+(`Funding for compute (~$15k/month)`). A `$` after the code of a currency that is not read is
+not taken for US dollars (`COP $10.666.667`), while `CAD $100,000` is Canadian. In the
+currencies above, a yearly amount below 1,000 or an hourly amount above 5,000 contradicts its
+own label (`Annual salary: $1 - $2`) and is dropped.
+
+**On-target earnings (OTE)** include commission. They are used only when the posting states no
+other pay: `$136,000 - $187,000 base / $272,000 - $374,000 OTE` gives USD 136,000–187,000.
 
 **Several ranges.** Postings often list one range per location ("NYC $150k-$180k, SF
 $160k-$200k, Remote $130k-$170k"). The extractor keeps every accepted range in the

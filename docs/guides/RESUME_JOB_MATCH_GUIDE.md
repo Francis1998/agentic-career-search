@@ -26,6 +26,7 @@ used in memory only — never stored, never logged (only its SHA-256 digest is).
 - [Quickstart (offline)](#quickstart-offline)
 - [API reference](#api-reference)
 - [MCP tool reference](#mcp-tool-reference)
+- [Titles only, or the whole posting](#titles-only-or-the-whole-posting)
 - [How it works](#how-it-works)
 - [The skill lexicon](#the-skill-lexicon)
 - [Safety, privacy and limits](#safety-privacy-and-limits)
@@ -312,6 +313,37 @@ In an assistant, ask for example *"Here is my resume: … Which remote roles fro
 week fit it best, and what am I missing?"* — the assistant can call the tool with your
 resume as `resume_text` plus `remote=true` and `hours_old=168`; no other setup is needed.
 
+## Titles only, or the whole posting
+
+A match is only as good as the text it reads. Six source adapters keep each posting's
+description: `greenhouse`, `lever`, `ashby`, `recruitee`, `workable` and `jsonld`. The
+others store the title only. [Supported sources](../SUPPORTED_SOURCES.md#descriptions)
+says where each description comes from.
+
+![The same resume matched with one Greenhouse board twice: with titles only, then with descriptions](../../assets/demo/board-descriptions.gif)
+
+*Recorded from `uv run --offline --frozen python scripts/demo_board_descriptions.py`. The
+board is fictional and served locally; the adapter, worker, API and matching are the real
+ones. In the first run the list endpoint answers 503, so the jobs keep their titles only, as all
+Greenhouse jobs did in earlier versions. The text is in
+[BOARD_DESCRIPTIONS_DEMO_TRANSCRIPT.txt](BOARD_DESCRIPTIONS_DEMO_TRANSCRIPT.txt).*
+
+| Four fictional Greenhouse postings | Titles only | With descriptions |
+| --- | --- | --- |
+| Different skills found | 3 | 29 |
+| Resume skills matched in "Senior Python Engineer" | python | python, fastapi, postgresql, kafka, kubernetes |
+| Its match score | 1.00 | 0.62 (docker, aws and backend development are missing) |
+| Jobs with stated pay | 0 | 3 |
+
+**Expect lower scores.** With titles only, one matching word gives 1.00 and a title without a
+known skill gives 0. With descriptions the score compares your resume with everything the
+posting names, so it is lower and says more. If you use `min_match`, choose it again.
+
+**Jobs you captured before.** By default a posting is ranked once, using its first capture.
+A posting that was first captured with its title only keeps that text, even after a later run
+stores the description. Add `"hours_old": 24` (or `"run_id": "..."`) to rank the copies from
+a recent run.
+
 ## How it works
 
 Everything lives in two services shared by the API and the MCP tool:
@@ -437,13 +469,10 @@ every alias of every skill is recognized as that skill.
 
 ## Limitations
 
-- **Most adapters store titles only.** They capture title, company, location and URL, not
-  the posting body, so for those jobs matching uses the title
-  (`Staff Platform Engineer (Python, Kubernetes)` → platform engineering, python,
-  kubernetes). The [`jsonld` adapter](../SUPPORTED_SOURCES.md) also keeps the description
-  (up to 10,000 characters of plain text in `raw.description`), and matching reads it.
-  Jobs captured before December 29, 2026 keep their title only until a new run captures
-  the posting again.
+- **Most adapters store titles only.** Six keep the description, up to 10,000 characters
+  (see [above](#titles-only-or-the-whole-posting)). For the jobs of the others, matching uses
+  the title (`Staff Platform Engineer (Python, Kubernetes)` → platform engineering, python,
+  kubernetes).
 - **Lexicon, not semantics.** A skill the lexicon does not know is invisible, and synonyms
   outside it do not match. English skill names only.
 - **Mentions, not requirements.** Every skill named in the posting counts the same,
@@ -461,7 +490,8 @@ every alias of every skill is recognized as that skill.
 | `422 string_too_long` / `413` | Trim the resume below 50,000 characters (drop publication lists, or send the most relevant pages). |
 | `422 extra_forbidden` | A field name is misspelled; the error names it (for example `remote_only` → `remote`). |
 | `resume_skills` is `[]` and every score is 0 | The text has no lexicon skills — check that you sent extracted text, not a PDF's bytes or a file path. |
-| Every `match_score` is 0 or 1 | The feed has titles only; see [Limitations](#limitations). |
+| Every `match_score` is 0 or 1 | The feed has titles only; see [Titles only, or the whole posting](#titles-only-or-the-whole-posting). |
+| A Greenhouse, Lever, Ashby, Recruitee or Workable job has no `raw.description` | Look for `descriptions_unavailable` in the log: the board's list request failed, timed out or was too large, so the run kept titles only. The next run tries again; a higher `timeout_seconds` on the source helps slow boards. |
 | The same job appears twice | You set `dedupe: false`. |
 | Fewer jobs than expected | Filters and `min_match` apply before `limit`; `total` / `X-Total-Count` tells you how many matched. |
 

@@ -306,7 +306,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 
 | Area | What you get | Docs |
 |---|---|---|
-| Sources | 119 adapters (ATS, job boards, vendor-neutral JSON-LD) behind one `CareerSourceAdapter` contract; the JSON-LD adapter also keeps each posting's description for skill matching | [Supported sources](docs/SUPPORTED_SOURCES.md) |
+| Sources | 119 adapters (ATS, job boards, vendor-neutral JSON-LD) behind one `CareerSourceAdapter` contract; the Greenhouse, Lever, Ashby, Recruitee, Workable and JSON-LD adapters also keep each posting's description for skill matching | [Supported sources](docs/SUPPORTED_SOURCES.md) |
 | Source detection | `POST /source-configs/detect`: paste the link of a job board or of one job and get the `source_type`, the `base_url` and a body that creates the source. 26 systems, from the text of the link only; own domains and lookalike hosts are refused with a reason | [Source detection guide](docs/guides/SOURCE_DETECTION_GUIDE.md) |
 | Runs | Queue, worker, cooperative cancel, ordered run events | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Decisions | Deterministic score, priority tier, matched terms, rationale, plan steps per job | [ARCHITECTURE.md](ARCHITECTURE.md) |

@@ -66,7 +66,8 @@
 - Salary-band estimates are assistive triage signals, not offers, market truth, or legal advice.
 - Kept descriptions (`raw.description`) are **untrusted text** from public pages. HTML and
   control characters are removed and the length is limited. They are searched for skill
-  names only: they are not executed, followed, sent to an LLM or used for the score.
+  names and stated pay only: they are not executed, followed, sent to an LLM or used for
+  the score.
 - Captured pay (`raw.compensation`, `salary_*` columns) is **informational**: it is the
   range the posting states, read deterministically from structured data or description text,
   never estimated or guessed (unknown currency, interval or bounds stay `null`). It is never
