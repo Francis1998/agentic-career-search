@@ -426,7 +426,9 @@ MAX_TEXT_CHARS = 50_000
 _DOLLAR = "$"
 _CONFLICT = "conflict"
 _DOLLAR_CODES = frozenset({"USD", *_DOLLAR_PREFIXES.values()})
-_CODES = "|".join(TEXT_CURRENCY_CODES)
+_UNREAD_DOLLAR_CODES = ("ARS", "BRL", "CLP", "COP", "DOP", "TWD", "UYU")
+"""Currencies written with ``$`` that are not read: ``COP $10.666.667`` is not in USD."""
+_CODES = "|".join((*TEXT_CURRENCY_CODES, *_UNREAD_DOLLAR_CODES))
 _PREFIX = (
     r"(?<![A-Za-z])(?:"
     + "|".join(re.escape(p) for p in sorted(_DOLLAR_PREFIXES, key=len, reverse=True))
@@ -435,7 +437,8 @@ _PREFIX = (
 )
 _NUMBER = r"\d{1,3}(?:[,.' ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
 _AMOUNT = re.compile(
-    rf"(?:(?:(?P<pre>{_PREFIX})|(?<![A-Za-z])(?P<precode>{_CODES})(?![A-Za-z]))[ ]?)?"
+    rf"(?:(?:(?P<pre>{_PREFIX})|(?<![A-Za-z])(?P<precode>{_CODES})(?![A-Za-z])"
+    rf"(?:[ ]?(?P<sign>[$\u00a3\u20ac\u20b9]))?)[ ]?)?"
     rf"(?<![\d.,])(?P<num>{_NUMBER})(?!\d|[.,]\d)"
     rf"(?:[ ]?(?P<k>[kK]))?"
     rf"(?:[ ]?(?P<post>(?:{_CODES})(?![A-Za-z])|[\u20ac\u00a3]))?"
@@ -448,8 +451,6 @@ _MAGNITUDE_WORD = re.compile(
     r"\s*(?:millions?|billions?|trillions?|mil|mn|bn|mm|m|b)\b", re.IGNORECASE
 )
 _CLAUSE_BREAK = re.compile(r"[;!?\n|\u2022]|\.(?=\s|\Z)")
-_SLASH_AMOUNT = re.compile(r"/\s*[$\u00a3\u20ac\u20b9]")
-"""Another amount after a slash (``$90k base / $180k OTE``): its words are not this one's."""
 _FOLLOWING_INTERVAL = re.compile(
     rf"\A\s*(?:(?:{_CODES})\s*)?(?:gross\s+|base\s+)?(?:"
     r"(?P<hour>/\s*(?:hours|hour|hrs|hr|h)\b|(?:per|an|a)\s+hour\b|hourly\b|p/h\b)"
@@ -508,9 +509,11 @@ _NOT_PAY_WORDS = frozenset(
 """Words next to an amount that mark it as something other than base pay."""
 _ON_TARGET = re.compile(r"\bOTE\b|\bon[ -]target\b", re.IGNORECASE)
 """On-target earnings include commission, so a range that is base pay is preferred."""
-_CODE_BEFORE_DOLLAR = re.compile(r"(?<![A-Za-z])([A-Z]{3})[ ]?\Z")
-_OTHER_DOLLAR_SIGN_CODES = frozenset({"ARS", "BRL", "CLP", "COP", "DOP", "TWD", "UYU"})
-"""Currencies written with ``$`` that are not read: ``COP $10.666.667`` is not in USD."""
+_LABEL_BREAK = re.compile(
+    r"/(?!\s*(?:hours?|hrs?|h|day|week|wk|month|mth|mo|year|yr|annum)\b)|\s[-\u2013\u2014]\s",
+    re.IGNORECASE,
+)
+"""Separates the words of two amounts: ``$90k base / $180k OTE``, ``$90k base - OTE $180k``."""
 _SPACE_LIKE = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u2007": " "})
 _BLOCK_TAG = re.compile(
     r"<\s*/?\s*(?:p|br|li|ul|ol|div|h[1-6]|tr|td|th|table|section)\b[^<>]{0,500}>",
@@ -548,16 +551,12 @@ def _token(match: re.Match[str]) -> _Token | None:
     if value is None:
         return None
     markers = [
-        _DOLLAR_PREFIXES.get(marker, _SYMBOLS.get(marker, marker))
-        for marker in (match.group("pre"), match.group("precode"), match.group("post"))
+        _CONFLICT
+        if marker in _UNREAD_DOLLAR_CODES
+        else _DOLLAR_PREFIXES.get(marker, _SYMBOLS.get(marker, marker))
+        for marker in match.group("pre", "precode", "sign", "post")
         if marker
     ]
-    code = _CODE_BEFORE_DOLLAR.search(match.string, max(0, match.start() - 5), match.start())
-    if match.group("pre") == _DOLLAR and code is not None:
-        if code.group(1) in _OTHER_DOLLAR_SIGN_CODES:
-            markers = [_CONFLICT]
-        elif code.group(1) in TEXT_CURRENCY_CODES:
-            markers.append(code.group(1))
     specific = {marker for marker in markers if marker != _DOLLAR}
     currency: str | None = None
     if len(specific) == 1:
@@ -618,13 +617,11 @@ def _clause_before(text: str, start: int) -> str:
 
 
 def _clause_after(text: str, end: int) -> str:
-    """Up to 48 characters after ``end``, up to a clause break or a slash and an amount."""
+    """Up to 48 characters after ``end``, up to the first clause break."""
 
     window = text[end : end + 48]
-    for boundary in (_CLAUSE_BREAK, _SLASH_AMOUNT):
-        found = boundary.search(window)
-        window = window[: found.start()] if found else window
-    return window
+    found = _CLAUSE_BREAK.search(window)
+    return window[: found.start()] if found else window
 
 
 def _phrase(words: list[str]) -> list[str]:
@@ -678,9 +675,14 @@ def _currency(tokens: tuple[_Token, ...]) -> str | None:
 def _is_on_target(text: str, tokens: tuple[_Token, ...]) -> bool:
     """Whether the words next to a candidate call it on-target earnings."""
 
-    before = re.split(r"\d", _clause_before(text, tokens[0].start))[-1]
-    after = _phrase(_PHRASE_TOKEN.findall(_clause_after(text, tokens[-1].end)))
-    return any(_ON_TARGET.search(words) for words in (before, " ".join(after)))
+    earlier, *since = re.split(r"\d(?!.*\d)", _clause_before(text, tokens[0].start))
+    before = earlier
+    if since:  # Words right after an earlier amount are about that one.
+        own = _LABEL_BREAK.split(since[0])[-1]
+        before = " ".join(_phrase(_PHRASE_TOKEN.findall(own)[::-1])[::-1])
+    after = _LABEL_BREAK.split(_clause_after(text, tokens[-1].end))[0]
+    words = (before, " ".join(_phrase(_PHRASE_TOKEN.findall(after))))
+    return any(_ON_TARGET.search(part) for part in words)
 
 
 def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:

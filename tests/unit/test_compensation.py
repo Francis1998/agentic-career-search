@@ -71,6 +71,26 @@ ACCEPTED: list[tuple[str, tuple[float, float, str, str, int, int]]] = [
         "$136,000 - $187,000 base / $272,000 - $374,000 OTE at 100% quota attainment.",
         (136_000, 187_000, "USD", "year", 136_000, 187_000),
     ),
+    # Each label belongs to its own amount, whichever comes first.
+    (
+        "Pay range: $200,000 - $250,000 OTE / $100,000 - $125,000 base",
+        (100_000, 125_000, "USD", "year", 100_000, 125_000),
+    ),
+    (
+        "Pay: $100,000 - $125,000 base / OTE: $200,000 - $250,000",
+        (100_000, 125_000, "USD", "year", 100_000, 125_000),
+    ),
+    ("$200k OTE ($100k base salary)", (100_000, 100_000, "USD", "year", 100_000, 100_000)),
+    ("Base salary $100k (OTE $200k)", (100_000, 100_000, "USD", "year", 100_000, 100_000)),
+    ("Salary $130,000 plus $10k/$20k bonus", (130_000, 130_000, "USD", "year", 130_000, 130_000)),
+    (
+        "Salary: CAD $12k - CAD $14k per month",
+        (12_000, 14_000, "CAD", "month", 144_000, 168_000),
+    ),
+    (
+        "Salary: EUR \u20ac60,000 - EUR \u20ac70,000",
+        (60_000, 70_000, "EUR", "year", 60_000, 70_000),
+    ),
     # The code before the sign names the currency; other capitals before it do not.
     (
         "Salary: CAD $100,000 - $120,000",
@@ -96,6 +116,9 @@ REJECTED: list[str] = [
     "$2,000 signing bonus",
     "In 2026 we will grow the team to 2027 people.",
     "Contributors earn an annualized total compensation averaging ~$600k",
+    "Salary: CAD $75,000 - USD $90,000",
+    "Salary: $10.666.667 - $13.333.333 COP",
+    "Salary: $500/month / $800/month stipend",
     "Salary: COP $10.666.667 a COP $13.333.333",
     "Annual salary: $1 - $2 USD",
     "SF Bay Area Hourly Rate: $222,500 - $305,900 USD",
