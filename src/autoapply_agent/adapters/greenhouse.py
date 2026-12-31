@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from html import unescape
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -168,7 +168,7 @@ class GreenhouseAdapter(BoardApiAdapter):
 
         ``boards.greenhouse.io/gitlab``, ``job-boards.greenhouse.io/gitlab`` and the
         embed form ``boards.greenhouse.io/embed/job_board?for=gitlab`` all belong to
-        ``gitlab``.
+        ``gitlab``. Greenhouse ignores ``for`` when the path names a board.
 
         Args:
             base_url: Source URL.
@@ -180,11 +180,10 @@ class GreenhouseAdapter(BoardApiAdapter):
         parsed = urlparse(base_url)
         if not is_host_or_subdomain(parsed.hostname, "greenhouse.io"):
             return None
-        board = parse_qs(parsed.query).get("for", [""])[0]
         segments = [part for part in parsed.path.split("/") if part]
-        if not board and segments and segments[0] != "embed":
-            board = segments[0]
-        return board or None
+        if segments and segments[0] != "embed":
+            return unquote(segments[0])
+        return parse_qs(parsed.query).get("for", [""])[0] or None
 
     @staticmethod
     def _looks_like_posting_href(href: str) -> bool:
