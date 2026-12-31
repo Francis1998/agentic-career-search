@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
+from itertools import count
 from typing import Literal
 from urllib.parse import SplitResult, parse_qs, quote, unquote_to_bytes, urlsplit
 
@@ -26,15 +27,30 @@ _PLAIN_HOST = re.compile(r"[a-z0-9.-]{1,253}")
 _LABEL = re.compile(r"(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _NAME = re.compile(r"[^\W_](?:[\w .&'+,()-]*[\w.+)])?", re.ASCII)
-_REGION_LOCALE = re.compile(r"[a-z]{2}-[a-z]{2}", re.IGNORECASE)
-_WORKDAY_LOCALE = re.compile(r"[a-z]{2}(?:-[A-Za-z]{2})?")
+_JOB_ID = re.compile(
+    r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"  # Lever, Ashby, Rippling
+    r"|[0-9]{6,}(?:-.*)?"  # Greenhouse, SmartRecruiters
+    r"|[0-9A-F]{10}"  # Workable
+    r"|am9icG9zdD.*"  # Gem: "jobpost:" in base64
+)
+_COMEET_ID = re.compile(r"[0-9a-fA-F]{1,8}\.[0-9a-fA-F]{1,8}")
+_LANGUAGE = re.compile(r"([a-z]{2})(?:-([a-z]{2}))?", re.IGNORECASE)
+_WORKDAY_WORDS = frozenset({"cxs", "details", "job", "jobs", "wday"})
 _WORKDAY_HOST = re.compile(r"[a-z0-9-]+\.wd[0-9]{1,4}\.myworkdayjobs\.com")
 _ICIMS_PORTAL = re.compile(r"(?:[a-z]*careers|jobs)-(?P<company>[a-z0-9-]+)")
 _VENDOR_LABELS = frozenset(
-    "about account accounts admin api app assets auth blog cdn community developer developers "
-    "docs go help info login mail marketing my partners resources sso static status support "
-    "www".split()
+    "about academy account accounts admin analytics api app assets auth billing blog cdn community "
+    "content dashboard dev developer developers docs documentation download downloads email events "
+    "files forum go help images info integrations kb knowledge landing learn learning legal login "
+    "mail marketing marketplace media my newsroom oauth onboarding partner partners preview press "
+    "resources sandbox secure security signin signup sso staging static status store support "
+    "tracking trust webhooks www".split()
 )
+"""Subdomains that hold a vendor's own services, not the board of a company."""
+_PATH_WORDS = frozenset(
+    {"api", "application", "apply", "careers", "embed", "job", "jobs", "search"}
+)
+"""First path segments that are part of a board's own addresses, not a company."""
 
 
 class InvalidLinkError(ValueError):
@@ -149,17 +165,48 @@ def _company_in(part: str, company: str) -> Evidence:
 
 
 def _slug(value: str) -> str | None:
-    """A company or site name that is safe to put back into a path, else None."""
+    """A name that is safe to put back into a path, else None."""
 
     return value if len(value) <= MAX_COMPANY_CHARS and _SLUG.fullmatch(value) else None
 
 
-def _by_subdomain(path: str) -> Callable[[_Link], Iterable[_Found]]:
-    """Boards at ``https://{company}.vendor.example{path}``."""
+def _is_company(value: str) -> bool:
+    """Whether a path segment can be a company; a job id or ``/jobs`` means it is missing."""
+
+    return value.lower() not in _PATH_WORDS and not _JOB_ID.fullmatch(value)
+
+
+def _company(value: str) -> str | None:
+    """The company named by a path segment or parameter, else None."""
+
+    company = _slug(value)
+    return company if company and _is_company(company) else None
+
+
+def _section(link: _Link) -> str:
+    """The first path segment after an optional language; empty for the start page."""
+
+    segments = link.segments
+    if segments and segments[0] and _LANGUAGE.fullmatch(segments[0]):
+        segments = segments[1:]
+    return (segments[0] or "?").lower() if segments else ""
+
+
+def _by_subdomain(
+    path: str, *sections: str, services: Collection[str] = ()
+) -> Callable[[_Link], Iterable[_Found]]:
+    """Boards at ``https://{company}.vendor.example{path}``.
+
+    Args:
+        path: Path of the board.
+        sections: First path segments of careers pages; ``""`` if the start page is one.
+        services: The vendor's own subdomains, besides the usual ones.
+    """
 
     def read(link: _Link) -> Iterable[_Found]:
         company = link.host.partition(".")[0]
-        if _LABEL.fullmatch(company) and company not in _VENDOR_LABELS:
+        own = company in _VENDOR_LABELS or company in services
+        if _LABEL.fullmatch(company) and not own and _section(link) in sections:
             base_url = f"https://{link.host}{path}"
             yield _Found(company, base_url, (company,), (_company_in("host", company),))
 
@@ -179,7 +226,7 @@ def _by_path(*reserved: str) -> Callable[[_Link], Iterable[_Found]]:
     """Boards at ``https://host/{company}``, except for the ``reserved`` names."""
 
     def read(link: _Link) -> Iterable[_Found]:
-        company = _slug(link.segment(0))
+        company = _company(link.segment(0))
         if company and company.lower() not in reserved:
             yield _in_path(link, company)
 
@@ -194,11 +241,11 @@ def _read_greenhouse(link: _Link) -> Iterable[_Found]:
     """
 
     region = "eu" if ".eu." in link.host else ""
-    company = _slug(link.segment(0))
-    if company and company.lower() != "embed":
+    company = _company(link.segment(0))
+    if company:
         yield _in_path(link, company, scope=region)
     for value in parse_qs(link.query).get("for", []):
-        embedded = _slug(value)
+        embedded = _company(value)
         if embedded:
             base_url = f"https://{link.host}/{embedded}"
             named_by = Evidence("query", embedded, "the 'for' parameter names the company")
@@ -208,7 +255,7 @@ def _read_greenhouse(link: _Link) -> Iterable[_Found]:
 def _read_lever(link: _Link) -> Iterable[_Found]:
     """``/{company}``; the EU host holds other companies than the global one."""
 
-    company = _slug(link.segment(0))
+    company = _company(link.segment(0))
     if company:
         yield _in_path(link, company, scope="eu" if ".eu." in link.host else "")
 
@@ -217,7 +264,7 @@ def _read_ashby(link: _Link) -> Iterable[_Found]:
     """``/{company}``, where the company may hold spaces (``/The%20Browser%20Company``)."""
 
     company = link.segment(0)
-    if len(company) <= MAX_COMPANY_CHARS and _NAME.fullmatch(company):
+    if len(company) <= MAX_COMPANY_CHARS and _NAME.fullmatch(company) and _is_company(company):
         base_url = f"https://{link.host}/{quote(company, safe='')}"
         yield _Found(company, base_url, (company.lower(),), (_company_in("path", company),))
 
@@ -225,24 +272,34 @@ def _read_ashby(link: _Link) -> Iterable[_Found]:
 def _read_jobvite(link: _Link) -> Iterable[_Found]:
     """``/{company}`` or ``/careers/{company}``."""
 
-    company = _slug(link.segment(1 if link.segment(0).lower() == "careers" else 0))
-    if company and company.lower() not in {"job", "jobs", "search"}:
+    company = _company(link.segment(1 if link.segment(0).lower() == "careers" else 0))
+    if company:
         yield _in_path(link, company)
 
 
 def _read_jobscore(link: _Link) -> Iterable[_Found]:
     """``/careers/{company}``."""
 
-    company = _slug(link.segment(1))
+    company = _company(link.segment(1))
     if company and link.segment(0).lower() == "careers":
         yield _in_path(link, company, prefix="/careers/")
 
 
 def _read_rippling(link: _Link) -> Iterable[_Found]:
-    """``/{company}/jobs``, optionally below a locale such as ``/en-GB``."""
+    """``/{company}/jobs``, optionally below a language such as ``/en-GB``.
 
-    index = 1 if _REGION_LOCALE.fullmatch(link.segment(0)) else 0
-    company = _slug(link.segment(index))
+    A company can look like a language (``/we-do/jobs``), so that form is tried first. Only
+    ``/en-GB/jobs``, written as Rippling writes a language, is a link without a company.
+    """
+
+    first = link.segment(0)
+    language, _, region = first.partition("-")
+    index = 0
+    if _LANGUAGE.fullmatch(first) and region and link.segment(1).lower() != "jobs":
+        index = 1
+    elif _LANGUAGE.fullmatch(first) and language.islower() and region.isupper():
+        return
+    company = _company(link.segment(index))
     if company and link.segment(index + 1).lower() == "jobs":
         yield _in_path(link, company, suffix="/jobs")
 
@@ -252,22 +309,39 @@ def _read_icims(link: _Link) -> Iterable[_Found]:
 
     portal = link.host.partition(".")[0]
     match = _ICIMS_PORTAL.fullmatch(portal)
-    if match and _LABEL.fullmatch(portal):
+    if match and _LABEL.fullmatch(portal) and _section(link) in {"", "jobs"}:
         company = match["company"]
-        base_url = f"https://{link.host}/jobs/search"
-        yield _Found(company, base_url, (portal,), (_company_in("host", company),))
+        if company not in _VENDOR_LABELS:
+            base_url = f"https://{link.host}/jobs/search"
+            yield _Found(company, base_url, (portal,), (_company_in("host", company),))
+
+
+def _workday_site(value: str) -> str | None:
+    """The careers site named by a path segment, else None."""
+
+    site = _slug(value)
+    return site if site and site.lower() not in _WORKDAY_WORDS else None
 
 
 def _read_workday(link: _Link) -> Iterable[_Found]:
-    """``{company}.wd5.myworkdayjobs.com/{locale?}/{site}``; the adapter needs the site."""
+    """``{company}.wd5.myworkdayjobs.com/{language?}/{site}``; the adapter needs the site.
+
+    The adapter knows a language only as ``en`` or ``en-US``, so other spellings are
+    rewritten. Two capitals can also be a site: ``/US/job/...`` has no site after them.
+    """
 
     company = link.host.partition(".")[0]
-    has_locale = bool(_WORKDAY_LOCALE.fullmatch(link.segment(0)))
-    site = _slug(link.segment(1 if has_locale else 0))
-    if site and site.lower() not in {"wday", "cxs", "job", "jobs"} and _LABEL.fullmatch(company):
-        path = f"{link.segment(0)}/{site}" if has_locale else site
+    first, site, path = link.segment(0), _workday_site(link.segment(0)), ""
+    match = _LANGUAGE.fullmatch(first)
+    if match:
+        after = _workday_site(link.segment(1))
+        if match[2] or first.islower() or after:
+            region = f"-{match[2].upper()}" if match[2] else ""
+            site, path = after, f"{match[1].lower()}{region}/"
+    if site and _LABEL.fullmatch(company):
         named_by = (_company_in("host", company), Evidence("path", site, "names the careers site"))
-        yield _Found(company, f"https://{link.host}/{path}", (link.host, site.lower()), named_by)
+        base_url = f"https://{link.host}/{path}{site}"
+        yield _Found(company, base_url, (link.host, site.lower()), named_by)
 
 
 def _read_taleo(link: _Link) -> Iterable[_Found]:
@@ -292,17 +366,27 @@ def _read_taleo(link: _Link) -> Iterable[_Found]:
 
 
 def _read_zoho(link: _Link) -> Iterable[_Found]:
-    """``{company}.zohorecruit.com/jobs/Careers``; a portal with another name is not known."""
+    """``{company}.zohorecruit.com/jobs/Careers`` and the job links its adapter documents.
 
-    if link.segment(1).lower() in {"", "careers"}:
-        yield from _by_subdomain("/jobs/Careers")(link)
+    ``/jobs/{name}`` can be a job or a portal with another name, whose address is not known.
+    It is taken as a job only if it holds a digit.
+    """
+
+    name = link.segment(1)
+    if _section(link) != "jobs" or name.lower() in {"", "careers"} or re.search(r"[0-9]", name):
+        yield from _by_subdomain("/jobs/Careers", "", "jobs", "job", "careers")(link)
 
 
 def _read_comeet(link: _Link) -> Iterable[_Found]:
     """``/jobs/{company}/{company id}``; both are needed."""
 
-    company, company_id = _slug(link.segment(1)), _slug(link.segment(2))
-    if link.segment(0).lower() == "jobs" and company and company_id:
+    company, company_id = _company(link.segment(1)), _slug(link.segment(2))
+    if (
+        link.segment(0).lower() == "jobs"
+        and company
+        and company_id
+        and not _COMEET_ID.fullmatch(company)
+    ):
         yield _in_path(
             link, company, prefix="/jobs/", suffix=f"/{company_id}", scope=company_id.lower()
         )
@@ -347,7 +431,7 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.WORKABLE,
         "Workable",
         "https://apply.workable.com/{company}",
-        _by_path("api", "j"),
+        _by_path("j"),
         hosts=("apply.workable.com",),
         live="rarely",
     ),
@@ -363,28 +447,37 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.RECRUITEE,
         "Recruitee",
         "https://{company}.recruitee.com/",
-        _by_subdomain("/"),
+        _by_subdomain(
+            "/", "", "jobs", "l", "o", services=("interactive", "tagging-server", "viewbox")
+        ),
         domains=("recruitee.com",),
     ),
     System(
         SourceType.TEAMTAILOR,
         "Teamtailor",
         "https://{company}.teamtailor.com/jobs",
-        _by_subdomain("/jobs"),
+        _by_subdomain(
+            "/jobs", "", "departments", "jobs", "locations", services=("au", "eu2", "tt-parser-ecs")
+        ),
         domains=("teamtailor.com",),
     ),
     System(
         SourceType.PERSONIO,
         "Personio",
         "https://{company}.jobs.personio.de/",
-        _by_subdomain("/"),
+        _by_subdomain("/", "", "job"),
         domains=("jobs.personio.de", "jobs.personio.com"),
     ),
     System(
         SourceType.BAMBOOHR,
         "BambooHR",
         "https://{company}.bamboohr.com/careers",
-        _by_subdomain("/careers"),
+        _by_subdomain(
+            "/careers",
+            "careers",
+            "jobs",
+            services=("ilove", "partnertrust", "payrollengine", "payrollservices"),
+        ),
         domains=("bamboohr.com",),
     ),
     System(
@@ -414,14 +507,14 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.JAZZHR,
         "JazzHR",
         "https://{company}.applytojob.com/apply",
-        _by_subdomain("/apply"),
+        _by_subdomain("/apply", "", "apply"),
         domains=("applytojob.com",),
     ),
     System(
         SourceType.BREEZYHR,
         "Breezy HR",
         "https://{company}.breezy.hr/",
-        _by_subdomain("/"),
+        _by_subdomain("/", "", "p", services=("assets-cdn", "attachments-cdn", "gallery-cdn")),
         domains=("breezy.hr",),
     ),
     System(
@@ -436,7 +529,7 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.FRESHTEAM,
         "Freshteam",
         "https://{company}.freshteam.com/jobs",
-        _by_subdomain("/jobs"),
+        _by_subdomain("/jobs", "jobs"),
         domains=("freshteam.com",),
     ),
     System(
@@ -451,7 +544,7 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.PINPOINT,
         "Pinpoint",
         "https://{company}.pinpointhq.com/",
-        _by_subdomain("/"),
+        _by_subdomain("/", "", "jobs", "postings"),
         domains=("pinpointhq.com",),
         live="rarely",
     ),
@@ -467,7 +560,7 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.GEM,
         "Gem",
         "https://jobs.gem.com/{company}",
-        _by_path("careers", "jobs", "openings"),
+        _by_path("openings"),
         hosts=("jobs.gem.com",),
         live="rarely",
     ),
@@ -475,7 +568,7 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.EIGHTFOLD,
         "Eightfold",
         "https://{company}.eightfold.ai/careers",
-        _by_subdomain("/careers"),
+        _by_subdomain("/careers", "career_detail", "careers", "jobs", "position"),
         domains=("eightfold.ai",),
         live="rarely",
     ),
@@ -490,14 +583,14 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.SOFTGARDEN,
         "softgarden",
         "https://{company}.softgarden.io/",
-        _by_subdomain("/"),
+        _by_subdomain("/", "", "job", "jobs", "position", "vacancies", "vacancy"),
         domains=("softgarden.io",),
     ),
     System(
         SourceType.APPLICANTPRO,
         "ApplicantPro",
         "https://{company}.applicantpro.com/jobs/",
-        _by_subdomain("/jobs/"),
+        _by_subdomain("/jobs/", "", "careers", "job", "jobs", "openings"),
         domains=("applicantpro.com",),
         live="rarely",
     ),
@@ -505,11 +598,18 @@ SYSTEMS: tuple[System, ...] = (
         SourceType.CAREERPLUG,
         "CareerPlug",
         "https://{company}.careerplug.com/jobs/",
-        _by_subdomain("/jobs/"),
+        _by_subdomain("/jobs/", "", "careers", "job", "jobs", "listings"),
         domains=("careerplug.com",),
     ),
 )
 """Systems in the order they are documented. No host belongs to two of them."""
+
+
+def _has_dot_segment(path: str) -> bool:
+    """Whether resolving the path would drop a segment, also behind an encoding."""
+
+    parts = re.split(rb"[/\\]", unquote_to_bytes(path))
+    return b"." in parts or b".." in parts
 
 
 def _segment(raw: str) -> str | None:
@@ -520,7 +620,7 @@ def _segment(raw: str) -> str | None:
     except UnicodeDecodeError:
         return None
     hidden = any(char in "/\\%?#;" or not char.isprintable() for char in text)
-    return None if hidden or text in {".", ".."} else text
+    return None if hidden else text
 
 
 def _split(text: str) -> SplitResult:
@@ -546,6 +646,8 @@ def _split(text: str) -> SplitResult:
         raise InvalidLinkError("Remove the user name and password from the link.")
     if port not in {None, 443 if parts.scheme == "https" else 80}:
         raise InvalidLinkError("Public job boards do not use a port number. Remove it.")
+    if _has_dot_segment(parts.path):
+        raise InvalidLinkError("The path must not hold '.' or '..'. Open the link and copy it.")
     return parts
 
 
@@ -590,29 +692,48 @@ def detect(text: str) -> Detection:
     return Detection(link.host, tuple(boards.values()), system)
 
 
-def board_keys(base_url: str) -> frozenset[tuple[str, ...]]:
-    """Keys of the boards a stored ``base_url`` names; empty if none is recognised."""
+def stored_key(base_url: str) -> tuple[str, ...] | None:
+    """Key of the one board that the adapter of a stored source opens, else None.
+
+    The page at the address decides: the company in the path comes before others that the
+    link names, and an embedded board with several names is not guessed.
+    """
 
     try:
-        return frozenset(board.key for board in detect(base_url).boards)
-    except InvalidLinkError:
-        return frozenset()
+        stored = urlsplit(base_url)
+        if (stored.hostname or "").endswith(".bamboohr.com"):
+            base_url = f"https://{stored.hostname}/careers"  # The adapter uses only the host.
+        boards = detect(base_url).boards
+    except ValueError:
+        return None
+    if not boards or (len(boards) > 1 and boards[0].decided_by[1].part == "query"):
+        return None
+    if boards[0].source_type is SourceType.WORKDAY:
+        # The adapter takes a language it does not know, such as EN-US, as the site.
+        has_language = urlsplit(boards[0].base_url).path.count("/") > 1
+        if has_language and not stored.path.lstrip("/")[:2].islower():
+            return None
+    return boards[0].key
 
 
-def suggest_name(board: Board, taken: Collection[str]) -> str:
+def suggest_name(board: Board, used: Collection[str]) -> str:
     """A source name that is not in use: the company, then with the source type and a number.
 
     Args:
         board: Detected board.
-        taken: Names of the existing sources.
+        used: Case-folded names of the existing sources.
 
     Returns:
         Name of at least two characters.
     """
 
-    used = {name.casefold() for name in taken}
     with_type = f"{board.company}-{board.source_type.value}"
-    names = [with_type, *(f"{with_type}-{number}" for number in range(2, len(used) + 3))]
-    if len(board.company) > 1:
-        names.insert(0, board.company)
-    return next(name for name in names if name.casefold() not in used)
+    if len(board.company) > 1 and board.company.casefold() not in used:
+        return board.company
+    if with_type.casefold() not in used:
+        return with_type
+    return next(
+        name
+        for name in (f"{with_type}-{number}" for number in count(2))
+        if name.casefold() not in used
+    )

@@ -85,13 +85,16 @@ that is the page the link opens, then the `for` values in the order of the link.
 `boards.greenhouse.io/acme`, `job-boards.greenhouse.io/ACME` and
 `boards.greenhouse.io/embed/job_board?for=acme`, or a Workday site with and without `/en-US`.
 The EU hosts of Greenhouse and Lever are separate boards. Only sources with the same
-`source_type` are compared.
-A stored address of a single job or of a filtered list also counts as its board. If such a source
-finds too little, set the `base_url` from the answer with `PATCH /source-configs/{id}`.
+`source_type` are compared, and each source counts as one board: the one its address opens. A
+source stored as `job-boards.greenhouse.io/gitlab?for=discord` reads GitLab, so Discord is still
+free to add. A stored address of a single job or of a filtered list also counts as its board. If
+such a source finds too little, set the `base_url` from the answer with
+`PATCH /source-configs/{id}`.
 
 **Refused links.** `422` with type `link_invalid` for anything that is not a plain public web
 link: another scheme than `http(s)`, a user name or password, a port, spaces or control
-characters, or more than 2048 characters. The error does not repeat the link.
+characters, a `.` or `..` part in the path (also percent-encoded), or more than 2048 characters.
+No `422` of this endpoint repeats what was sent.
 
 ## Recognised systems
 
@@ -200,7 +203,10 @@ not guess. Find the board behind it by hand:
 - A host must equal a board host, or be one label below a known domain.
   `boards.greenhouse.io.evil.com`, `evilrecruitee.com`, IP addresses and hosts with letters from
   another alphabet are not recognised.
-- Percent-encoding in the path is decoded once. A company name that hides a slash, `..`, another
+- A vendor's own services (`marketplace.bamboohr.com`) and pages that are no careers pages
+  (`acme.bamboohr.com/login.php`) are not taken for a company board. A job id where the company
+  should be, as in `jobs.lever.co/3681317a-.../apply`, is not taken for a company.
+- Percent-encoding in the path is decoded once. A company name that hides a slash, another
   encoding or a control character is not used.
 - The answer always uses `https`.
 
@@ -213,7 +219,9 @@ not guess. Find the board behind it by hand:
 - Company names longer than 80 characters are not used, nor are names with letters outside ASCII.
 - Workday's other host, `myworkdaysite.com`, is not recognised because the adapter accepts only
   `myworkdayjobs.com`. Zoho Recruit is recognised on `zohorecruit.com` only, with the default portal
-  name `Careers`.
+  name `Careers`; `/jobs/{name}` is read as a job link if the name holds a digit.
+- The list of vendor services cannot be complete, so check `decided_by` before you create a
+  source.
 - Links that wrap another link, such as a click tracker in an e-mail, are not followed. Open them
   and paste the address you end up on.
 - If two people add a source at the same time, the suggested name can be taken by then.

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from autoapply_agent.api import routes_source_configs
+from autoapply_agent.services.source_detection import stored_key
 from tests.integration.test_schedules_api import _client
 
 DETECT = "/source-configs/detect"
@@ -172,13 +175,83 @@ def test_refused_link_is_not_echoed(client: TestClient, link: str) -> None:
     assert "s3cret" not in response.text
 
 
-@pytest.mark.parametrize("body", ['{"url": "https://jobs.lever.co/\\ud800"}', '{"url": 1}', "{}"])
-def test_text_that_is_no_link_at_all_is_a_422(client: TestClient, body: str) -> None:
-    """Half a surrogate pair, a number and a missing link are refused, not a ``500``."""
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"url": ["https://ada:s3cret@jobs.lever.co/x?test=s3cret"]}',
+        '{"url": {"s3cret": "s3cret"}}',
+        '{"link": "https://jobs.lever.co/x?test=s3cret"}',
+        '["https://jobs.lever.co/x?test=s3cret"]',
+        '"https://jobs.lever.co/x?test=s3cret"',
+        '{"url": "https://jobs.lever.co/s3cret\\ud800"}',
+        '{"url": "https://jobs.lever.co/x?test=s3cret',
+        '{"url": 1}',
+        "{}",
+        "",
+    ],
+)
+def test_other_text_is_a_422_that_repeats_nothing(client: TestClient, body: str) -> None:
+    """FastAPI's own validation errors come without the refused input on this route."""
 
-    headers = {"content-type": "application/json"}
+    for content_type in ("application/json", "text/plain"):
+        response = client.post(DETECT, content=body, headers={"content-type": content_type})
 
-    assert client.post(DETECT, content=body, headers=headers).status_code == 422
+        assert response.status_code == 422
+        assert all({"type", "loc", "msg"} <= set(error) for error in response.json()["detail"])
+        assert "s3cret" not in response.text
+
+
+def test_other_routes_keep_the_input_in_their_errors(client: TestClient) -> None:
+    """Only the detection route changes its validation errors."""
+
+    response = client.post("/source-configs", json={"name": 7})
+
+    assert response.json()["detail"][0]["input"] == 7
+
+
+def test_stored_link_with_a_second_name_is_one_board(client: TestClient) -> None:
+    """A source reads the board in its path, so the other name is still free to create."""
+
+    stored = "https://job-boards.greenhouse.io/gitlab?for=discord"
+    body = {"name": "gitlab", "source_type": "greenhouse", "base_url": stored}
+    source_id = client.post("/source-configs", json=body).json()["id"]
+
+    def board(name: str) -> dict[str, Any]:
+        link = f"https://job-boards.greenhouse.io/{name}"
+        found: dict[str, Any] = client.post(DETECT, json={"url": link}).json()["candidates"][0]
+        return found
+
+    assert [source["id"] for source in board("gitlab")["existing_sources"]] == [source_id]
+    assert board("discord")["existing_sources"] == []
+    assert board("discord")["create_body"]["base_url"].endswith("/discord")
+
+
+def test_stored_addresses_are_read_once_per_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link with many names must not parse every stored address once per name."""
+
+    for number in range(3):
+        body = {
+            "name": f"source {number}",
+            "source_type": "greenhouse",
+            "base_url": f"https://boards.greenhouse.io/company{number}",
+        }
+        client.post("/source-configs", json=body).raise_for_status()
+    parsed: list[str] = []
+
+    def count(base_url: str) -> tuple[str, ...] | None:
+        parsed.append(base_url)
+        return stored_key(base_url)
+
+    monkeypatch.setattr(routes_source_configs, "stored_key", count)
+    names = "&".join(f"for=company{number}" for number in range(100))
+    link = f"https://boards.greenhouse.io/embed/job_board?{names}"
+    answer = client.post(DETECT, json={"url": link}).json()
+
+    assert len(answer["candidates"]) == 100
+    assert [len(board["existing_sources"]) for board in answer["candidates"][:4]] == [1, 1, 1, 0]
+    assert len(parsed) == 3
 
 
 def test_nothing_is_requested_or_logged(

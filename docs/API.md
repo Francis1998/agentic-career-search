@@ -35,8 +35,8 @@ Supported `source_type` values: [Supported sources](SUPPORTED_SOURCES.md).
 (`200` with a `message`, for example for a company's own domain). Each candidate has
 `source_type`, `base_url`, `suggested_name`, `decided_by`, `warning`, `existing_sources` and a
 `create_body` for `POST /source-configs`, which is `null` if the board is already configured.
-`422` (`link_invalid`) refuses other schemes, credentials, ports and links over 2048 characters
-without repeating them. Details: [Source Detection Guide](guides/SOURCE_DETECTION_GUIDE.md).
+`422` (`link_invalid`) refuses other schemes, credentials, ports, `..` in the path and links over
+2048 characters. No `422` of this route repeats the input. Details: [Source Detection Guide](guides/SOURCE_DETECTION_GUIDE.md).
 
 ## Runs
 

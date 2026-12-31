@@ -1,9 +1,11 @@
 """Source configuration routes."""
 
-from typing import Annotated
+from collections.abc import Callable, Coroutine, Mapping
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,12 +27,33 @@ from autoapply_agent.services.source_detection import (
     Board,
     Detection,
     InvalidLinkError,
-    board_keys,
     detect,
+    stored_key,
     suggest_name,
 )
 
+
+class _NoInputRoute(APIRoute):
+    """Validation errors without ``input``: a refused link can hold a password or a token."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Wrap the handler and rebuild its validation errors."""
+
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                raise RequestValidationError(
+                    [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+                ) from None
+
+        return handle
+
+
 router = APIRouter(prefix="/source-configs", tags=["source-configs"])
+_detection_router = APIRouter(route_class=_NoInputRoute)
 
 
 @router.post("", response_model=SourceConfigRead, status_code=status.HTTP_201_CREATED)
@@ -68,7 +91,7 @@ async def create_source_config(
     return source_config
 
 
-@router.post("/detect", response_model=SourceDetectResponse)
+@_detection_router.post("/detect", response_model=SourceDetectResponse)
 async def detect_source_config(
     payload: SourceDetectRequest,
     session: AsyncSession = Depends(get_session),
@@ -89,12 +112,17 @@ async def detect_source_config(
     try:
         detection = detect(payload.url)
     except InvalidLinkError as exc:
-        # Without "input": the refused link can hold a password or a token.
         raise RequestValidationError(
             [{"type": "link_invalid", "loc": ("body", "url"), "msg": str(exc)}]
         ) from None
     sources = await query_source_configs(session) if detection.boards else []
-    candidates = [_detected_board(board, sources) for board in detection.boards]
+    configured: dict[tuple[str, ...], list[SourceConfig]] = {}
+    for source in sources:
+        key = stored_key(source.base_url)
+        if key is not None and key[0] == source.source_type:
+            configured.setdefault(key, []).append(source)
+    used_names = {source.name.casefold() for source in sources}
+    candidates = [_detected_board(board, configured, used_names) for board in detection.boards]
     return SourceDetectResponse(
         status=("ambiguous" if len(candidates) > 1 else "detected")
         if candidates
@@ -104,16 +132,18 @@ async def detect_source_config(
     )
 
 
-def _detected_board(board: Board, sources: list[SourceConfig]) -> DetectedBoard:
-    """Describe a detected board next to the sources that are already configured."""
+router.include_router(_detection_router)
 
-    existing = [
-        ExistingSource.model_validate(source)
-        for source in sources
-        if source.source_type == board.source_type.value
-        and board.key in board_keys(source.base_url)
-    ]
-    name = suggest_name(board, [source.name for source in sources])
+
+def _detected_board(
+    board: Board,
+    configured: Mapping[tuple[str, ...], list[SourceConfig]],
+    used_names: set[str],
+) -> DetectedBoard:
+    """Describe a detected board next to the sources that already read it."""
+
+    existing = [ExistingSource.model_validate(source) for source in configured.get(board.key, [])]
+    name = suggest_name(board, used_names)
     return DetectedBoard(
         source_type=board.source_type,
         system=board.system,
