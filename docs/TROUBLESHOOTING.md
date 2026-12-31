@@ -15,7 +15,7 @@ Common issues when running `agentic-career-search`.
 | Issue | Likely cause | Fix |
 |---|---|---|
 | Run stays `queued` | Worker disabled | Set `ENABLE_WORKER=true` and restart API |
-| Run completes with zero jobs | Source URL invalid or adapter mismatch | Confirm `source_type` and public board URL |
+| Run completes with zero jobs | Source URL invalid or adapter mismatch | Paste the board link into `POST /source-configs/detect` and compare `source_type`, `base_url` and `warning` ([guide](guides/SOURCE_DETECTION_GUIDE.md)) |
 | Run stuck in `running` | Slow upstream source | Lower `HTTP_TIMEOUT_SECONDS` or cancel via `POST /runs/{id}/cancel` |
 | Run still `running` after the API was killed | Its worker process is gone | Start the API with `ENABLE_WORKER=true`. The run ends as `failed` (or `cancelled`) about 2 minutes after it last made progress; start a new run to fetch the rest |
 | Duplicate jobs skipped | Same URL already persisted for run | Expected behavior via `uq_jobs_run_url` constraint |

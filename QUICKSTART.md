@@ -46,15 +46,29 @@ curl -s "http://127.0.0.1:8000/health/ready"
 
 ## 3) Configure a source
 
+Paste the link of a public job board, or of one job on it. The answer names the hiring system and
+holds a `create_body`:
+
+```bash
+curl -sS "http://127.0.0.1:8000/source-configs/detect" \
+  -H "content-type: application/json" \
+  -d '{"url": "https://job-boards.greenhouse.io/gitlab"}'
+```
+
+Send that `create_body` to create the source:
+
 ```bash
 curl -X POST "http://127.0.0.1:8000/source-configs" \
   -H "content-type: application/json" \
   -d '{
-    "name": "example-greenhouse",
+    "name": "gitlab",
     "source_type": "greenhouse",
-    "base_url": "https://boards.greenhouse.io/embed/job_board?for=example"
+    "base_url": "https://job-boards.greenhouse.io/gitlab"
   }'
 ```
+
+If the answer is `not_detected`, the company probably uses its own domain:
+[find the board behind it](docs/guides/SOURCE_DETECTION_GUIDE.md#the-company-uses-its-own-domain).
 
 ## 4) Create a run
 
