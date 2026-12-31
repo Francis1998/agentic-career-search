@@ -21,8 +21,8 @@ OTHER_LINKS = (
         "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Berlin/Engineer_R-12",
     ),
     (
-        "Ashby is recognised, with a warning about the adapter",
-        "https://jobs.ashbyhq.com/acme/3681317a-0000-4000-8000-000000000001",
+        "SmartRecruiters is recognised, with a warning about the adapter",
+        "https://jobs.smartrecruiters.com/Acme/744000012345678-engineer",
     ),
     ("The company's own domain says nothing about the system", "https://careers.acme.com/jobs/42"),
     ("A lookalike host is not Greenhouse", "https://boards.greenhouse.io.evil.com/acme"),

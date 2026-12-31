@@ -44,11 +44,11 @@ Each `SourceConfig` selects a source adapter by `source_type`:
 | `brassring` | `BrassringAdapter` | Recognises BrassRing careers posting anchors by `/jobs/{id}`, `/job/{id}`, `/jobdetail/{id}`, `/FgJobDetail/{id}`, or `/careers/{id}` URL shapes | IBM Kenexa BrassRing (`*.brassring.com`) careers boards |
 | `source_type` | Adapter | How it parses | Best for |
 |---|---|---|---|
-| `greenhouse` | `GreenhouseAdapter` | Scrapes `div.opening` anchors on public Greenhouse boards | Greenhouse-hosted boards |
-| `lever` | `LeverAdapter` | Scrapes `div.posting` anchors on public Lever pages; the `Remote` workplace label (API `workplaceType: remote`) is folded into the location (`Remote - London`), `Hybrid`/`On-site` are not | Lever-hosted boards |
-| `ashby` | `AshbyAdapter` | Recognises `jobs.ashbyhq.com/{org}/{uuid}` posting anchors by URL shape | Ashby-hosted boards |
-| `workable` | `WorkableAdapter` | Recognises `apply.workable.com/{company}/j/{shortcode}` posting anchors by URL shape | Workable-hosted boards |
-| `recruitee` | `RecruiteeAdapter` | Recognises `{company}.recruitee.com/o/{slug}` posting anchors by URL shape | Recruitee-hosted careers sites |
+| `greenhouse` | `GreenhouseAdapter` | Scrapes `div.opening` anchors on public Greenhouse boards; [descriptions](#descriptions) from the Job Board API | Greenhouse-hosted boards |
+| `lever` | `LeverAdapter` | Scrapes `div.posting` anchors on public Lever pages; the `Remote` workplace label (API `workplaceType: remote`) is folded into the location (`Remote - London`), `Hybrid`/`On-site` are not; [descriptions](#descriptions) from the Postings API | Lever-hosted boards |
+| `ashby` | `AshbyAdapter` | Recognises `jobs.ashbyhq.com/{org}/{uuid}` posting anchors by URL shape; postings of JavaScript-drawn boards and [descriptions](#descriptions) from the job postings API | Ashby-hosted boards |
+| `workable` | `WorkableAdapter` | Recognises `apply.workable.com/{company}/j/{shortcode}` posting anchors by URL shape; postings of JavaScript-drawn boards and [descriptions](#descriptions) from the public account endpoint | Workable-hosted boards |
+| `recruitee` | `RecruiteeAdapter` | Recognises `{company}.recruitee.com/o/{slug}` posting anchors by URL shape; postings of JavaScript-drawn sites and [descriptions](#descriptions) from the Careers Site API | Recruitee-hosted careers sites |
 | `smartrecruiters` | `SmartRecruitersAdapter` | Recognises `jobs.smartrecruiters.com/{company}/{jobId}-{slug}` posting anchors by URL shape | SmartRecruiters-hosted careers sites |
 | `teamtailor` | `TeamtailorAdapter` | Recognises `{company}.teamtailor.com/jobs/{jobId}-{slug}` posting anchors by URL shape | Teamtailor-hosted careers sites |
 | `personio` | `PersonioAdapter` | Recognises `{tenant}.jobs.personio.de`/`.com/job/{jobId}` posting anchors by URL shape | Personio-hosted careers sites (DACH/EU) |
@@ -143,6 +143,54 @@ adapters read the tenant's public JSON listing endpoints directly (stable titles
 locations, and ids) instead of parsing rendered markup. Workday uses the public
 CXS POST API — see [`docs/guides/WORKDAY_SOURCE_GUIDE.md`](guides/WORKDAY_SOURCE_GUIDE.md).
 
+## Descriptions
+
+Six adapters keep what a posting says, not only its title. The text is stored in
+`raw.description` without HTML, one line per paragraph or list item, and cut at 10,000
+characters. [Resume matching](guides/RESUME_JOB_MATCH_GUIDE.md) and the
+[skill-demand report](guides/SKILL_DEMAND_GUIDE.md) then find skills that the title does not
+name, and [pay](guides/PAY_TRANSPARENCY_GUIDE.md) that the text states is captured. The score
+and priority tier of a job do not use the text, and it is never sent to an LLM.
+
+| `source_type` | Where the description comes from | Documentation |
+|---|---|---|
+| `jsonld` | The page itself (`JobPosting.description`) | [schema.org](https://schema.org/JobPosting) |
+| `greenhouse` | `boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true` | [Job Board API](https://docs.greenhouse.io/job-board.html) |
+| `lever` | `api.lever.co/v0/postings/{site}?mode=json` (`api.eu.lever.co` for `jobs.eu.lever.co`) | [Postings API](https://github.com/lever/postings-api) |
+| `ashby` | `api.ashbyhq.com/posting-api/job-board/{board}` | [Job postings API](https://developers.ashbyhq.com/docs/public-job-posting-api) |
+| `recruitee` | `{company}.recruitee.com/api/offers/` | [Careers Site API](https://docs.recruitee.com/reference/offers) |
+| `workable` | `www.workable.com/api/accounts/{account}?details=true` | [Workable help](https://help.workable.com/hc/en-us/articles/4903195036183-Troubleshooting-API-issues) |
+
+For the five vendors, a run reads the board page as before and then makes **one more request
+per board**, never one per job. These endpoints are public and need no key.
+
+- **The page decides which jobs there are.** If it lists at least one, titles, links, locations
+  and ids come from the page, and the endpoint only adds text to jobs of the same board. Jobs
+  that only the endpoint knows are not added.
+- **If that request fails**, takes longer than the source's timeout in total, or answers more
+  than 32 MB, the jobs are stored with titles only and the log says
+  `descriptions_unavailable`.
+- **If the page lists no job**, the postings themselves come from the endpoint. Ashby and
+  Workable boards and some Recruitee sites are drawn by JavaScript, so their pages have
+  nothing to read. The same happens when a Greenhouse board address redirects to the
+  company's own site. A source can change between the two from one run to the next. The job
+  then keeps its id and its link, so `dedupe`, the Atom feed and the application tracker see
+  one posting. A saved search can show it once more if the page words the location
+  differently. If the endpoint fails too, the source fails with the reason instead
+  of reporting an empty board.
+- **A filtered address stays filtered.** The filters `team`, `department`, `location`,
+  `commitment` and `level` of a Lever address are passed on. With any other filter, or with the
+  address of a single posting, a page without jobs gives no jobs, and the log says
+  `board_filter_unsupported`. For Ashby and Workable, register the plain board address.
+- **Only hosted board addresses** such as `https://jobs.ashbyhq.com/acme` have an endpoint.
+  On a company's own domain the adapters read the page only; try `jsonld` there.
+
+The other adapters store titles only. SmartRecruiters and Breezy HR do not put descriptions
+in their public list responses. Personio, Teamtailor and Pinpoint do have feeds with
+descriptions, but this project does not read them yet.
+
+## The JSON-LD adapter
+
 The `jsonld` adapter is vendor-neutral: modern ATS platforms publish
 `<script type="application/ld+json">` `JobPosting` payloads so their roles appear
 in Google Jobs, so a single adapter covers boards that would otherwise each need
@@ -150,11 +198,7 @@ a bespoke scraper. It understands bare objects, arrays, `@graph`/`ItemList`
 containers, `TELECOMMUTE` remote roles, and `PropertyValue` identifiers, and it
 skips malformed blocks instead of failing the whole page.
 
-It is also the one adapter that keeps the posting's `description`. The text is stored
-in `raw.description` without HTML, one line per paragraph or list item, and cut at
-10,000 characters. [Resume matching](guides/RESUME_JOB_MATCH_GUIDE.md) and the
-[skill-demand report](guides/SKILL_DEMAND_GUIDE.md) then find skills that the title does
-not name. The score and priority tier of a job do not use it.
+It also keeps the posting's `description`, as described in [Descriptions](#descriptions).
 
 ![Kept descriptions: a real terminal session over a fictional board](../assets/demo/job-descriptions.gif)
 

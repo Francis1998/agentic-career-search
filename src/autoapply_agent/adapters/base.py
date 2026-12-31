@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -11,6 +13,13 @@ import httpx
 
 from autoapply_agent.services.compensation import Compensation
 
+CANCEL_CHECK: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar(
+    "cancel_check", default=None
+)
+"""Set by the worker around ``fetch_jobs``: tells whether the run was asked to stop.
+
+An adapter that makes more than one request awaits it before each further one.
+"""
 _LOCATION_CLASS_TOKEN = re.compile(r"(?:^|[-_])location", re.IGNORECASE)
 
 
@@ -116,6 +125,21 @@ def is_host_or_subdomain(hostname: str | None, domain: str) -> bool:
 
     host = (hostname or "").lower()
     return host == domain or host.endswith(f".{domain}")
+
+
+def mark_remote(location: str | None) -> str:
+    """Say in the location that a posting is remote, unless it already does.
+
+    Args:
+        location: Location text, possibly missing.
+
+    Returns:
+        ``Remote - {location}``, ``Remote`` without a location, or ``location`` unchanged.
+    """
+
+    if not location:
+        return "Remote"
+    return location if "remote" in location.casefold() else f"Remote - {location}"
 
 
 def find_location_text(anchor: object, container_class_pattern: re.Pattern[str]) -> str | None:

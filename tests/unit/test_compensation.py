@@ -64,6 +64,64 @@ ACCEPTED: list[tuple[str, tuple[float, float, str, str, int, int]]] = [
         "Salary ranges: NYC $150k-$180k, SF $160k-$200k, Remote $130k-$170k",
         (130_000, 200_000, "USD", "year", 130_000, 200_000),
     ),
+    # On-target earnings include commission: they never widen a base range, but a posting
+    # that states nothing else is stored as stated.
+    ("Pay range: $272,000 - $374,000 OTE", (272_000, 374_000, "USD", "year", 272_000, 374_000)),
+    (
+        "$136,000 - $187,000 base / $272,000 - $374,000 OTE at 100% quota attainment.",
+        (136_000, 187_000, "USD", "year", 136_000, 187_000),
+    ),
+    # Each label belongs to its own amount, whichever comes first.
+    (
+        "Pay range: $200,000 - $250,000 OTE / $100,000 - $125,000 base",
+        (100_000, 125_000, "USD", "year", 100_000, 125_000),
+    ),
+    (
+        "Pay: $100,000 - $125,000 base / OTE: $200,000 - $250,000",
+        (100_000, 125_000, "USD", "year", 100_000, 125_000),
+    ),
+    ("$200k OTE ($100k base salary)", (100_000, 100_000, "USD", "year", 100_000, 100_000)),
+    ("Base salary $100k (OTE $200k)", (100_000, 100_000, "USD", "year", 100_000, 100_000)),
+    ("Salary $130,000 plus $10k/$20k bonus", (130_000, 130_000, "USD", "year", 130_000, 130_000)),
+    (
+        "Salary: CAD $12k - CAD $14k per month",
+        (12_000, 14_000, "CAD", "month", 144_000, 168_000),
+    ),
+    (
+        "Salary: EUR \u20ac60,000 - EUR \u20ac70,000",
+        (60_000, 70_000, "EUR", "year", 60_000, 70_000),
+    ),
+    *(
+        (text, (130_000, 130_000, "USD", "year", 130_000, 130_000))
+        for text in (
+            "Salary: $130,000 base / $20,000 bonus",
+            "Signing bonus $10,000 / base salary $130,000",
+            "Base salary: $130,000 - signing bonus: $10,000",
+            "$130,000 base $20,000 bonus",
+            "Signing bonus $10k ($130k base)",
+        )
+    ),
+    *(
+        (text, (100_000, 125_000, "USD", "year", 100_000, 125_000))
+        for text in (
+            "OTE pay for 2026: $200k-$250k; Base salary: $100k-$125k",
+            "Salary: $100,000 - $125,000 base / $272,000 - $374,000 (OTE)",
+            "Salary: $100k-$125k base / $200k-$250k per year (on-target earnings)",
+            "Pay (OTE): $200k-$250k / base salary $100k-$125k",
+            "You earn OTE pay of $200k-$250k. We explain pay (OTE), and base pay is $100k-$125k",
+        )
+    ),
+    # The code before the sign names the currency; other capitals before it do not.
+    (
+        "Salary: CAD $100,000 - $120,000",
+        (100_000, 120_000, "CAD", "year", 100_000, 120_000),
+    ),
+    ("Salary in NYC $150,000", (150_000, 150_000, "USD", "year", 150_000, 150_000)),
+    # A bracket that names the pay itself is not judged by the words before it.
+    (
+        "Eligible for an annual bonus (base salary $150,000 - $180,000)",
+        (150_000, 180_000, "USD", "year", 150_000, 180_000),
+    ),
     # A second range in another interval is ignored, not mixed in.
     ("$45/hr (about $93,600 per year)", (45, 45, "USD", "hour", 93_600, 93_600)),
 ]
@@ -77,6 +135,15 @@ REJECTED: list[str] = [
     "$100 monthly internet stipend",
     "$2,000 signing bonus",
     "In 2026 we will grow the team to 2027 people.",
+    "Contributors earn an annualized total compensation averaging ~$600k",
+    "Salary: CAD $75,000 - USD $90,000",
+    "Salary: $10.666.667 - $13.333.333 COP",
+    "Salary: $500/month / $800/month stipend",
+    "Salary: COP $10.666.667 a COP $13.333.333",
+    "Annual salary: $1 - $2 USD",
+    "SF Bay Area Hourly Rate: $222,500 - $305,900 USD",
+    "Funding for compute (~$15k/month) and other research expenses",
+    "Weekly stipend of 4,615 USD / 3,440 GBP / 4,110 EUR per week",
     "up to $150,000 salary",
     "Pay starts at $20/hr",
     "Salary: $120,000+",

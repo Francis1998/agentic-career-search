@@ -6,58 +6,40 @@ follows the ``/o/{slug}`` shape, where ``slug`` is the offer's stable,
 human-readable identifier (a lowercase, hyphenated token). This adapter targets
 that structure with a primary CSS selector and a resilient fallback that
 recognises posting anchors purely by their URL shape, mirroring the greenhouse,
-lever, ashby, and workable adapters.
+lever, ashby, and workable adapters. A site drawn by JavaScript has no such anchors;
+its postings then come from the public Careers Site API, which also supplies every
+description.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
-    CareerSourceAdapter,
     JobCandidate,
     company_from_url,
     find_location_text,
+    is_host_or_subdomain,
+)
+from autoapply_agent.adapters.board_api import (
+    BoardApiAdapter,
+    BoardPosting,
+    build_posting,
+    records,
 )
 
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _CONTAINER_CLASS_PATTERN = re.compile("offer|job|opening", re.IGNORECASE)
 
 
-class RecruiteeAdapter(CareerSourceAdapter):
+class RecruiteeAdapter(BoardApiAdapter):
     """Fetch jobs from public Recruitee careers site pages."""
 
     adapter_name = "recruitee"
-
-    def __init__(self, user_agent: str) -> None:
-        """Create adapter instance.
-
-        Args:
-            user_agent: HTTP user agent string.
-        """
-
-        self._user_agent = user_agent
-
-    async def fetch_jobs(
-        self, base_url: str, timeout_seconds: float, max_jobs: int
-    ) -> list[JobCandidate]:
-        """Fetch and parse Recruitee jobs.
-
-        Args:
-            base_url: Recruitee careers site URL.
-            timeout_seconds: Request timeout in seconds.
-            max_jobs: Maximum number of jobs.
-
-        Returns:
-            Parsed job candidates.
-        """
-
-        html = await self._request_html(base_url, timeout_seconds, self._user_agent)
-        return self._parse_html(base_url, html, max_jobs)
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Recruitee careers HTML into job candidates.
@@ -107,6 +89,52 @@ class RecruiteeAdapter(CareerSourceAdapter):
                 break
 
         return jobs
+
+    def _board_api_url(self, base_url: str) -> str | None:
+        """Careers Site API of a site hosted on ``{company}.recruitee.com``."""
+
+        host = (urlparse(base_url).hostname or "").lower()
+        if host in ("recruitee.com", "www.recruitee.com") or not is_host_or_subdomain(
+            host, "recruitee.com"
+        ):
+            return None
+        return f"https://{host}/api/offers/"
+
+    def _is_board_path(self, segments: list[str]) -> bool:
+        """The site's home page lists every job, also in another language (``/l/de``)."""
+
+        return not segments or (len(segments) == 2 and segments[0] == "l")
+
+    def _tenant(self, url: str) -> str:
+        """Name the site by its host: every company has its own."""
+
+        return (urlparse(url).hostname or "").lower()
+
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the ``offers`` of a Careers Site API response."""
+
+        return records(document, "offers")
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one published offer; description and requirements are two fields.
+
+        ``careers_url`` can name the company's own domain. The link on the hosted site
+        leads there too, and it is the one that a page of that site has.
+        """
+
+        slug = record.get("slug")
+        if record.get("status") not in (None, "published") or not isinstance(slug, str):
+            return None
+        return build_posting(
+            external_id=slug,
+            title=record.get("title"),
+            url=record.get("careers_url"),
+            page_url=f"https://{(urlparse(base_url).hostname or '').lower()}/o/{quote(slug)}",
+            location=record.get("location"),
+            company=company_from_url(base_url),
+            markup=[record.get("description"), record.get("requirements")],
+            remote=record.get("remote") is True,
+        )
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:

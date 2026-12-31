@@ -1,0 +1,79 @@
+{
+  "jobs": [
+    {
+      "absolute_url": "https://job-boards.greenhouse.io/tidewater-robotics/jobs/4100000001",
+      "internal_job_id": 3100000001,
+      "location": {
+        "name": "Remote, Canada"
+      },
+      "metadata": null,
+      "id": 4100000001,
+      "updated_at": "2026-12-28T09:00:00-05:00",
+      "requisition_id": "1",
+      "title": "Senior Python Engineer",
+      "company_name": "Tidewater Robotics",
+      "first_published": "2026-12-21T09:00:00-05:00",
+      "language": "en",
+      "content": "&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;Tidewater Robotics builds inspection robots for harbors. We raised a $40M Series B, and 180 people work with us in Rotterdam, Toronto and remotely.&lt;/p&gt;&lt;/div&gt;&lt;p&gt;You will own the service that plans robot missions and the API our customers call.&lt;/p&gt;&lt;h3&gt;What you will do&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Build mission-planning services in Python and FastAPI&lt;/li&gt;&lt;li&gt;Model fleet data in PostgreSQL and tune slow queries&lt;/li&gt;&lt;li&gt;Publish robot events to Apache Kafka&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;What you bring&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;5+ years of backend development&lt;/li&gt;&lt;li&gt;Docker and Kubernetes in production&lt;/li&gt;&lt;li&gt;Experience with AWS&lt;/li&gt;&lt;/ul&gt;&lt;div class=&quot;content-pay-transparency&quot;&gt;&lt;div class=&quot;pay-input&quot;&gt;&lt;div class=&quot;description&quot;&gt;&lt;p&gt;The range depends on level and location.&lt;/p&gt;&lt;/div&gt;&lt;div class=&quot;title&quot;&gt;Canada Salary Range&lt;/div&gt;&lt;div class=&quot;pay-range&quot;&gt;&lt;span&gt;$150,000&lt;/span&gt;&lt;span class=&quot;divider&quot;&gt;&amp;mdash;&lt;/span&gt;&lt;span&gt;$185,000 CAD&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;content-conclusion&quot;&gt;&lt;p&gt;&lt;strong&gt;What we offer&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;A $1,500 yearly learning budget&lt;/li&gt;&lt;li&gt;25 days of leave&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;We hire for skill and welcome applicants of every background.&lt;/p&gt;&lt;/div&gt;",
+      "departments": [],
+      "offices": []
+    },
+    {
+      "absolute_url": "https://job-boards.greenhouse.io/tidewater-robotics/jobs/4100000002",
+      "internal_job_id": 3100000002,
+      "location": {
+        "name": "Toronto, ON"
+      },
+      "metadata": null,
+      "id": 4100000002,
+      "updated_at": "2026-12-28T09:00:00-05:00",
+      "requisition_id": "2",
+      "title": "Platform Engineer",
+      "company_name": "Tidewater Robotics",
+      "first_published": "2026-12-21T09:00:00-05:00",
+      "language": "en",
+      "content": "&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;Tidewater Robotics builds inspection robots for harbors. We raised a $40M Series B, and 180 people work with us in Rotterdam, Toronto and remotely.&lt;/p&gt;&lt;/div&gt;&lt;p&gt;You will run the platform that ten product teams deploy to.&lt;/p&gt;&lt;h3&gt;What you will do&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Operate Kubernetes clusters on AWS&lt;/li&gt;&lt;li&gt;Write Terraform modules and GitHub Actions pipelines&lt;/li&gt;&lt;li&gt;Run Prometheus and Grafana&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;What you bring&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Linux, Go or Python&lt;/li&gt;&lt;li&gt;Incident response experience&lt;/li&gt;&lt;/ul&gt;&lt;div class=&quot;content-pay-transparency&quot;&gt;&lt;div class=&quot;pay-input&quot;&gt;&lt;div class=&quot;description&quot;&gt;&lt;p&gt;The range depends on level and location.&lt;/p&gt;&lt;/div&gt;&lt;div class=&quot;title&quot;&gt;Toronto Salary Range&lt;/div&gt;&lt;div class=&quot;pay-range&quot;&gt;&lt;span&gt;$140,000&lt;/span&gt;&lt;span class=&quot;divider&quot;&gt;&amp;mdash;&lt;/span&gt;&lt;span&gt;$170,000 CAD&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;content-conclusion&quot;&gt;&lt;p&gt;&lt;strong&gt;What we offer&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;A $1,500 yearly learning budget&lt;/li&gt;&lt;li&gt;25 days of leave&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;We hire for skill and welcome applicants of every background.&lt;/p&gt;&lt;/div&gt;",
+      "departments": [],
+      "offices": []
+    },
+    {
+      "absolute_url": "https://job-boards.greenhouse.io/tidewater-robotics/jobs/4100000003",
+      "internal_job_id": 3100000003,
+      "location": {
+        "name": "Rotterdam, Netherlands"
+      },
+      "metadata": null,
+      "id": 4100000003,
+      "updated_at": "2026-12-28T09:00:00-05:00",
+      "requisition_id": "3",
+      "title": "Software Engineer, Operator Console",
+      "company_name": "Tidewater Robotics",
+      "first_published": "2026-12-21T09:00:00-05:00",
+      "language": "en",
+      "content": "&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;Tidewater Robotics builds inspection robots for harbors. We raised a $40M Series B, and 180 people work with us in Rotterdam, Toronto and remotely.&lt;/p&gt;&lt;/div&gt;&lt;p&gt;Harbor operators steer our robots from the browser. You will build that console.&lt;/p&gt;&lt;h3&gt;What you will do&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Build the console in React and TypeScript&lt;/li&gt;&lt;li&gt;Design GraphQL queries with the backend team&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;What you bring&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;CSS and web accessibility&lt;/li&gt;&lt;li&gt;Tests with Playwright&lt;/li&gt;&lt;/ul&gt;&lt;div class=&quot;content-conclusion&quot;&gt;&lt;p&gt;&lt;strong&gt;What we offer&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;A $1,500 yearly learning budget&lt;/li&gt;&lt;li&gt;25 days of leave&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;We hire for skill and welcome applicants of every background.&lt;/p&gt;&lt;/div&gt;",
+      "departments": [],
+      "offices": []
+    },
+    {
+      "absolute_url": "https://job-boards.greenhouse.io/tidewater-robotics/jobs/4100000004",
+      "internal_job_id": 3100000004,
+      "location": {
+        "name": "Remote, United States"
+      },
+      "metadata": null,
+      "id": 4100000004,
+      "updated_at": "2026-12-28T09:00:00-05:00",
+      "requisition_id": "4",
+      "title": "Data Analyst",
+      "company_name": "Tidewater Robotics",
+      "first_published": "2026-12-21T09:00:00-05:00",
+      "language": "en",
+      "content": "&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;Tidewater Robotics builds inspection robots for harbors. We raised a $40M Series B, and 180 people work with us in Rotterdam, Toronto and remotely.&lt;/p&gt;&lt;/div&gt;&lt;p&gt;You will show where robots lose time and what repairs cost.&lt;/p&gt;&lt;h3&gt;What you will do&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Write SQL in Snowflake and dbt&lt;/li&gt;&lt;li&gt;Publish Tableau dashboards&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;What you bring&lt;/h3&gt;\n&lt;ul&gt;&lt;li&gt;Python with pandas&lt;/li&gt;&lt;li&gt;A/B testing&lt;/li&gt;&lt;/ul&gt;&lt;div class=&quot;content-pay-transparency&quot;&gt;&lt;div class=&quot;pay-input&quot;&gt;&lt;div class=&quot;description&quot;&gt;&lt;p&gt;The range depends on level and location.&lt;/p&gt;&lt;/div&gt;&lt;div class=&quot;title&quot;&gt;US Salary Range&lt;/div&gt;&lt;div class=&quot;pay-range&quot;&gt;&lt;span&gt;$98,000&lt;/span&gt;&lt;span class=&quot;divider&quot;&gt;&amp;mdash;&lt;/span&gt;&lt;span&gt;$124,000 USD&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;&lt;/div&gt;&lt;div class=&quot;content-conclusion&quot;&gt;&lt;p&gt;&lt;strong&gt;What we offer&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;A $1,500 yearly learning budget&lt;/li&gt;&lt;li&gt;25 days of leave&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;We hire for skill and welcome applicants of every background.&lt;/p&gt;&lt;/div&gt;",
+      "departments": [],
+      "offices": []
+    }
+  ],
+  "meta": {
+    "total": 4
+  }
+}

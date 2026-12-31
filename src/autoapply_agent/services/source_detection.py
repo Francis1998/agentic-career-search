@@ -419,7 +419,6 @@ SYSTEMS: tuple[System, ...] = (
         "https://jobs.ashbyhq.com/{company}",
         _read_ashby,
         hosts=("jobs.ashbyhq.com",),
-        live="rarely",
     ),
     System(
         SourceType.WORKDAY,
@@ -434,7 +433,6 @@ SYSTEMS: tuple[System, ...] = (
         "https://apply.workable.com/{company}",
         _by_path("j"),
         hosts=("apply.workable.com",),
-        live="rarely",
     ),
     System(
         SourceType.SMARTRECRUITERS,

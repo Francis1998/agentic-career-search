@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from autoapply_agent.adapters.base import CareerSourceAdapter, SourceAdapterError
+from autoapply_agent.adapters.base import CANCEL_CHECK, CareerSourceAdapter, SourceAdapterError
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import Job, Run, RunStatus, SourceConfig, SourceType
 from autoapply_agent.services.agent_decision import AgentDecision, AgentDecisionEngine
@@ -292,7 +292,13 @@ class InProcessWorker:
         )
         await session.commit()
 
+        async def cancel_requested() -> bool:
+            requested = await self._is_cancel_requested(session, run.id)
+            await session.commit()  # Hold no transaction while the adapter waits for a site.
+            return requested
+
         timeout_seconds = source_config.timeout_seconds or self._default_timeout_seconds
+        cancel_check = CANCEL_CHECK.set(cancel_requested)
         try:
             jobs = await adapter.fetch_jobs(
                 base_url=source_config.base_url,
@@ -310,6 +316,8 @@ class InProcessWorker:
             )
             await session.commit()
             return
+        finally:
+            CANCEL_CHECK.reset(cancel_check)
 
         inserted_count = 0
         for job_candidate in jobs:
