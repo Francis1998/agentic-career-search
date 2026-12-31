@@ -16,10 +16,10 @@ POST /source-configs/detect  {"url": "job-boards.greenhouse.io/acme"}
 POST /source-configs/detect  {"url": "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Berlin/Engineer_R-12"}
   detected: This board runs on Workday. Send create_body to POST /source-configs.
   source_type workday  base_url https://acme.wd5.myworkdayjobs.com/en-US/External
-# Ashby is recognised, with a warning about the adapter
-POST /source-configs/detect  {"url": "https://jobs.ashbyhq.com/acme/3681317a-0000-4000-8000-000000000001"}
-  detected: This board runs on Ashby. Send create_body to POST /source-configs.
-  source_type ashby  base_url https://jobs.ashbyhq.com/acme
+# SmartRecruiters is recognised, with a warning about the adapter
+POST /source-configs/detect  {"url": "https://jobs.smartrecruiters.com/Acme/744000012345678-engineer"}
+  detected: This board runs on SmartRecruiters. Send create_body to POST /source-configs.
+  source_type smartrecruiters  base_url https://jobs.smartrecruiters.com/Acme
   warning: This adapter reads job links from the page's HTML. On most public boards tried on 2026-12-31 that HTML held none, so a run can find nothing. Check the first run before you rely on this source.
 # The company's own domain says nothing about the system
 POST /source-configs/detect  {"url": "https://careers.acme.com/jobs/42"}
