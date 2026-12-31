@@ -509,11 +509,17 @@ _NOT_PAY_WORDS = frozenset(
 """Words next to an amount that mark it as something other than base pay."""
 _ON_TARGET = re.compile(r"\bOTE\b|\bon[ -]target\b", re.IGNORECASE)
 """On-target earnings include commission, so a range that is base pay is preferred."""
+_UNIT_WORDS = r"(?:hours?|hrs?|h|day|week|wk|month|mth|mo|year|yr|annum)"
 _LABEL_BREAK = re.compile(
-    r"/(?!\s*(?:hours?|hrs?|h|day|week|wk|month|mth|mo|year|yr|annum)\b)|\s[-\u2013\u2014]\s",
+    rf"/(?!\s*{_UNIT_WORDS}\b)|\s[-\u2013\u2014]\s|\((?![^()]*\))", re.IGNORECASE
+)
+"""Separates the labels of two amounts: ``$90k base / $180k OTE``, ``$90k base (OTE $180k)``."""
+_NOT_A_LABEL = re.compile(
+    rf"(?:/|\b(?:per|an?)\b)\s*{_UNIT_WORDS}\b"
+    rf"|\b(?:hourly|daily|weekly|monthly|annually|yearly|{_CODES})\b",
     re.IGNORECASE,
 )
-"""Separates the words of two amounts: ``$90k base / $180k OTE``, ``$90k base - OTE $180k``."""
+_BRACKETS = re.compile(r"\([^()\d]*\)")
 _SPACE_LIKE = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u2007": " "})
 _BLOCK_TAG = re.compile(
     r"<\s*/?\s*(?:p|br|li|ul|ol|div|h[1-6]|tr|td|th|table|section)\b[^<>]{0,500}>",
@@ -672,20 +678,61 @@ def _currency(tokens: tuple[_Token, ...]) -> str | None:
     return "USD" if markers else None
 
 
-def _is_on_target(text: str, tokens: tuple[_Token, ...]) -> bool:
-    """Whether the words next to a candidate call it on-target earnings."""
+def _has_label(text: str) -> bool:
+    """Whether text has words other than units of time and currency codes."""
 
-    earlier, *since = re.split(r"\d(?!.*\d)", _clause_before(text, tokens[0].start))
-    before = earlier
-    if since:  # Words right after an earlier amount are about that one.
-        own = _LABEL_BREAK.split(since[0])[-1]
-        before = " ".join(_phrase(_PHRASE_TOKEN.findall(own)[::-1])[::-1])
-    after = _LABEL_BREAK.split(_clause_after(text, tokens[-1].end))[0]
-    words = (before, " ".join(_phrase(_PHRASE_TOKEN.findall(after))))
-    return any(_ON_TARGET.search(part) for part in words)
+    return re.search(r"[A-Za-z]", _NOT_A_LABEL.sub("", text)) is not None
 
 
-def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:
+def _label_texts(
+    text: str, tokens: tuple[_Token, ...], previous_end: int, next_start: int
+) -> tuple[str, str]:
+    """Text before and after a candidate that can describe it.
+
+    Words between two amounts belong to one of them: up to a separator to the first, after
+    it to the second. Without words there, both share what stands around them
+    (``$10k/$20k bonus``).
+
+    Args:
+        text: Plain description.
+        tokens: The candidate.
+        previous_end: End of the amount before it, or 0.
+        next_start: Start of the amount after it, or the length of the text.
+    """
+
+    start, end = tokens[0].start, tokens[-1].end
+    before, after = _clause_before(text, start), _clause_after(text, end)
+    if previous_end and start - previous_end <= len(before):
+        gap = text[previous_end:start]
+        before = _LABEL_BREAK.split(gap)[-1] if _has_label(gap) else before
+    if next_start - end <= len(after):
+        gap = text[end:next_start]
+        after = _LABEL_BREAK.split(gap)[0] if _has_label(gap) else after
+    return before, after
+
+
+def _is_on_target(before: str, after: str) -> bool:
+    """Whether the label texts of an amount call it on-target earnings.
+
+    A bracket is a label only right beside the amount: ``(OTE): $180k``, ``$180k (OTE)``.
+    """
+
+    found = [
+        _phrase(_PHRASE_TOKEN.findall(_BRACKETS.sub(" ", before))[::-1])[::-1],
+        _phrase(_PHRASE_TOKEN.findall(after)),
+    ]
+    leading = re.search(r"\(([^()\d]*)\)\s*:?\s*\Z", before)
+    trailing = re.search(r"\(([^()\d]*)\)", after)
+    if leading:
+        found.append(_phrase(_PHRASE_TOKEN.findall(leading.group(1))))
+    if trailing and not _has_label(after[: trailing.start()]):
+        found.append(_phrase(_PHRASE_TOKEN.findall(trailing.group(1))))
+    return any(_ON_TARGET.search(" ".join(words)) for words in found)
+
+
+def _evaluate(
+    text: str, tokens: tuple[_Token, ...], label_before: str, label_after: str
+) -> Compensation | None:
     """Accept one candidate as pay, or reject it (see :func:`compensation_from_text`)."""
 
     start, end = tokens[0].start, tokens[-1].end
@@ -698,11 +745,13 @@ def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:
     cue = _FOLLOWING_INTERVAL.match(after)
     if _OPEN_ENDED.match(after[cue.end() if cue else 0 :]):
         return None
-    words_after = _phrase(_PHRASE_TOKEN.findall(after))
-    words_before = _phrase(_PHRASE_TOKEN.findall(before)[::-1])
+    words_after = _phrase(_PHRASE_TOKEN.findall(label_after))
+    words_before = _phrase(_PHRASE_TOKEN.findall(label_before)[::-1])
     words_outside: list[str] = []
     opening = before.rfind("(")
-    if opening > before.rfind(")") and not _PAY_WORD.search(before[opening:]):
+    if opening > before.rfind(")") and not (
+        _PAY_WORD.search(before[opening:]) or _PAY_WORD.search(" ".join(words_after))
+    ):
         # "Funding for compute (~$15k/month)": the words before the bracket name the amount.
         words_outside = _phrase(_PHRASE_TOKEN.findall(before[:opening])[::-1])
     if _NOT_PAY_WORDS.intersection([*words_after, *words_before, *words_outside]):
@@ -762,13 +811,17 @@ def compensation_from_text(text: str | None) -> Compensation | None:
         return None
     plain = _plain_text(text)
     tokens = [token for token in map(_token, _AMOUNT.finditer(plain)) if token is not None]
-    evaluated = [
-        (found, _is_on_target(plain, candidate))
-        for candidate in _candidates(plain, tokens)
-        if (found := _evaluate(plain, candidate)) is not None
-    ]
-    base_pay = [found for found, on_target in evaluated if not on_target]
-    accepted = base_pay or [found for found, _ in evaluated]
+    candidates = _candidates(plain, tokens)
+    evaluated: list[tuple[Compensation, bool]] = []
+    for index, candidate in enumerate(candidates):
+        previous_end = candidates[index - 1][-1].end if index else 0
+        next_start = candidates[index + 1][0].start if candidates[index + 1 :] else len(plain)
+        labels = _label_texts(plain, candidate, previous_end, next_start)
+        found = _evaluate(plain, candidate, *labels)
+        if found is not None:
+            evaluated.append((found, _is_on_target(*labels)))
+    base_pay = [pay for pay, on_target in evaluated if not on_target]
+    accepted = base_pay or [pay for pay, _ in evaluated]
     if not accepted:
         return None
     first = accepted[0]

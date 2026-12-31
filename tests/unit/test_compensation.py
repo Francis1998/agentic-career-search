@@ -91,6 +91,26 @@ ACCEPTED: list[tuple[str, tuple[float, float, str, str, int, int]]] = [
         "Salary: EUR \u20ac60,000 - EUR \u20ac70,000",
         (60_000, 70_000, "EUR", "year", 60_000, 70_000),
     ),
+    *(
+        (text, (130_000, 130_000, "USD", "year", 130_000, 130_000))
+        for text in (
+            "Salary: $130,000 base / $20,000 bonus",
+            "Signing bonus $10,000 / base salary $130,000",
+            "Base salary: $130,000 - signing bonus: $10,000",
+            "$130,000 base $20,000 bonus",
+            "Signing bonus $10k ($130k base)",
+        )
+    ),
+    *(
+        (text, (100_000, 125_000, "USD", "year", 100_000, 125_000))
+        for text in (
+            "OTE pay for 2026: $200k-$250k; Base salary: $100k-$125k",
+            "Salary: $100,000 - $125,000 base / $272,000 - $374,000 (OTE)",
+            "Salary: $100k-$125k base / $200k-$250k per year (on-target earnings)",
+            "Pay (OTE): $200k-$250k / base salary $100k-$125k",
+            "You earn OTE pay of $200k-$250k. We explain pay (OTE), and base pay is $100k-$125k",
+        )
+    ),
     # The code before the sign names the currency; other capitals before it do not.
     (
         "Salary: CAD $100,000 - $120,000",
