@@ -1,0 +1,29 @@
+$ uv run --offline --frozen python scripts/demo_source_detection.py
+# Paste the link of one job, tracking parameters included
+POST /source-configs/detect  {"url": "https://boards.greenhouse.io/acme/jobs/123?gh_src=newsletter"}
+  detected: This board runs on Greenhouse. Send create_body to POST /source-configs.
+  source_type greenhouse  base_url https://boards.greenhouse.io/acme
+  decided by host: boards.greenhouse.io (board host of Greenhouse)
+  decided by path: acme (names the company)
+# Send the returned create_body as it is
+POST /source-configs  {"name": "acme", "source_type": "greenhouse", "base_url": "https://boards.greenhouse.io/acme"}
+  created source 1: acme
+# The same board again, by its newer address
+POST /source-configs/detect  {"url": "job-boards.greenhouse.io/acme"}
+  detected: This Greenhouse board is already configured as source 1.
+  source_type greenhouse  base_url https://job-boards.greenhouse.io/acme
+# One job on Workday: the adapter needs the board, not the job
+POST /source-configs/detect  {"url": "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Berlin/Engineer_R-12"}
+  detected: This board runs on Workday. Send create_body to POST /source-configs.
+  source_type workday  base_url https://acme.wd5.myworkdayjobs.com/en-US/External
+# Ashby is recognised, with a warning about the adapter
+POST /source-configs/detect  {"url": "https://jobs.ashbyhq.com/acme/3681317a-0000-4000-8000-000000000001"}
+  detected: This board runs on Ashby. Send create_body to POST /source-configs.
+  source_type ashby  base_url https://jobs.ashbyhq.com/acme
+  warning: This adapter reads job links from the page's HTML. On most public boards tried on 2026-12-31 that HTML held none, so a run can find nothing. Check the first run before you rely on this source.
+# The company's own domain says nothing about the system
+POST /source-configs/detect  {"url": "https://careers.acme.com/jobs/42"}
+  not_detected: careers.acme.com is not a board address this endpoint knows. If it is the company's own domain, the link alone does not say which system runs it: open one job there and look for the address of the board behind it (docs/guides/SOURCE_DETECTION_GUIDE.md).
+# A lookalike host is not Greenhouse
+POST /source-configs/detect  {"url": "https://boards.greenhouse.io.evil.com/acme"}
+  not_detected: boards.greenhouse.io.evil.com is not a board address this endpoint knows. If it is the company's own domain, the link alone does not say which system runs it: open one job there and look for the address of the board behind it (docs/guides/SOURCE_DETECTION_GUIDE.md).

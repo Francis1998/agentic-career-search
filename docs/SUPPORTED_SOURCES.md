@@ -3,6 +3,14 @@
 > Moved verbatim from the README on 2026-11-07 to keep the README focused; only
 > relative link targets were rebased from the repository root to `docs/`.
 
+## Which one do I need?
+
+Paste the link of a job board, or of one job, into `POST /source-configs/detect`. It recognises 26
+applicant-tracking systems from the link alone and returns the `source_type`, the `base_url` and a
+body that creates the source. The [source detection guide](guides/SOURCE_DETECTION_GUIDE.md) lists
+them, says which adapters currently find few or no jobs, and explains what to do when a company
+uses its own domain.
+
 ## Supported job sources
 
 Each `SourceConfig` selects a source adapter by `source_type`:

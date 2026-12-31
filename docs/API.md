@@ -23,11 +23,20 @@ validation body instead of reaching the database.
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/source-configs` | Create a source adapter config |
+| `POST` | `/source-configs/detect` | Work out `source_type` and `base_url` from a careers link `{url}`: `{status, message, candidates}`; creates and requests nothing |
 | `GET` | `/source-configs` | List source configs |
 | `GET` | `/source-configs/{source_config_id}` | Fetch one source config |
 | `PATCH` | `/source-configs/{source_config_id}` | Update source config fields |
 
-Supported `source_type` values: `greenhouse`, `lever`.
+Supported `source_type` values: [Supported sources](SUPPORTED_SOURCES.md).
+
+`POST /source-configs/detect` recognises 26 applicant-tracking systems by the text of the link.
+`status` is `detected`, `ambiguous` (every board the link names is listed) or `not_detected`
+(`200` with a `message`, for example for a company's own domain). Each candidate has
+`source_type`, `base_url`, `suggested_name`, `decided_by`, `warning`, `existing_sources` and a
+`create_body` for `POST /source-configs`, which is `null` if the board is already configured.
+`422` (`link_invalid`) refuses other schemes, credentials, ports, `..` in the path and links over
+2048 characters. No `422` of this route repeats the input. Details: [Source Detection Guide](guides/SOURCE_DETECTION_GUIDE.md).
 
 ## Runs
 

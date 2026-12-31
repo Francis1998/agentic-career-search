@@ -54,6 +54,8 @@ Job-search automation usually fails in practice because it:
 - **needs your own cron job to stay fresh** → recurring schedules (every N minutes or a
   cron expression in your time zone) re-run discovery with overlap, misfire and pause
   semantics, so a laptop waking up never triggers a burst of catch-up runs;
+- **asks which hiring system a company uses** → paste its careers link and
+  [source detection](docs/guides/SOURCE_DETECTION_GUIDE.md) works that out;
 - **shows yesterday's results again** → [saved searches](docs/guides/SAVED_SEARCHES_GUIDE.md)
   list only the matches you have not acknowledged yet;
 - **can't be asked about** → a read-only MCP server lets Claude Desktop, Claude Code,
@@ -256,15 +258,25 @@ the app cannot tell, it shows the job again.
 are updated, re-posted or removed, and covers the Atom feed and MCP.
 
 For live data (not part of the offline demo), stop the seeded API and start it on a
-separate database with the worker enabled. Register a permitted public board and
-scope the discovery run to its returned ID:
+separate database with the worker enabled. Paste the link of a permitted public board, or of
+one job on it, create the source with the body that comes back, and scope the discovery run to
+its ID:
 
 ```bash
-SOURCE=$(curl -fsS localhost:8000/source-configs -H 'content-type: application/json' \
-  -d '{"name":"gitlab","source_type":"greenhouse","base_url":"https://boards.greenhouse.io/gitlab"}' | jq -er .id)
+curl -fsS localhost:8000/source-configs/detect -H 'content-type: application/json' \
+  -d '{"url":"https://job-boards.greenhouse.io/gitlab"}' > found.json
+jq '.message, .candidates[0].warning' found.json
+SOURCE=$(jq -e '.candidates[0].create_body' found.json \
+  | curl -fsS localhost:8000/source-configs -H 'content-type: application/json' -d @- | jq -er .id)
 jq -n --argjson id "$SOURCE" '{query:"backend engineer python remote", source_config_ids:[$id]}' \
   | curl -fsS localhost:8000/runs -H 'content-type: application/json' -d @-
 ```
+
+![Source detection: pasted careers links become sources, or are refused with a reason](assets/demo/source-detection.gif)
+
+Detection reads the link as text and requests nothing. It recognises 26 hiring systems;
+[SOURCE_DETECTION_GUIDE.md](docs/guides/SOURCE_DETECTION_GUIDE.md) lists them, says which of
+their adapters find few or no jobs today, and covers companies that use their own domain.
 
 [PORTFOLIO_WALKTHROUGH.md](docs/guides/PORTFOLIO_WALKTHROUGH.md) follows one real search
 end to end, and [QUICKSTART.md](QUICKSTART.md) covers setup details.
@@ -295,6 +307,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Area | What you get | Docs |
 |---|---|---|
 | Sources | 119 adapters (ATS, job boards, vendor-neutral JSON-LD) behind one `CareerSourceAdapter` contract; the JSON-LD adapter also keeps each posting's description for skill matching | [Supported sources](docs/SUPPORTED_SOURCES.md) |
+| Source detection | `POST /source-configs/detect`: paste the link of a job board or of one job and get the `source_type`, the `base_url` and a body that creates the source. 26 systems, from the text of the link only; own domains and lookalike hosts are refused with a reason | [Source detection guide](docs/guides/SOURCE_DETECTION_GUIDE.md) |
 | Runs | Queue, worker, cooperative cancel, ordered run events | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Decisions | Deterministic score, priority tier, matched terms, rationale, plan steps per job | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Search & export | Filters, `X-Total-Count` paging, cross-board dedupe, OWASP-safe CSV, JSON Lines, Atom 1.0 | [Search & export guide](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md) |
@@ -395,6 +408,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 ## API at a glance
 
 - `POST /source-configs` create source adapter configs
+- `POST /source-configs/detect` work out the adapter and base URL from a careers link; creates nothing
 - `GET /source-configs` list configured sources (the worker selects enabled ones)
 - `POST /runs` enqueue autonomous run
 - `GET /runs/{run_id}` inspect run state
@@ -431,6 +445,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 |---|---|
 | [QUICKSTART.md](QUICKSTART.md) | Local setup and a first run |
 | [docs/guides/PORTFOLIO_WALKTHROUGH.md](docs/guides/PORTFOLIO_WALKTHROUGH.md) | Reproducible offline shortlist and traces; a separate recorded live-board search |
+| [docs/guides/SOURCE_DETECTION_GUIDE.md](docs/guides/SOURCE_DETECTION_GUIDE.md) | Source detection: add a company from its careers link, recognised systems, own domains, limits |
 | [docs/guides/JOB_SEARCH_EXPORT_GUIDE.md](docs/guides/JOB_SEARCH_EXPORT_GUIDE.md) | Filters, CSV/JSONL export, Atom feed |
 | [docs/guides/MCP_SERVER_GUIDE.md](docs/guides/MCP_SERVER_GUIDE.md) | Read-only MCP server for AI assistants: client setup, tools, privacy |
 | [docs/guides/RESUME_JOB_MATCH_GUIDE.md](docs/guides/RESUME_JOB_MATCH_GUIDE.md) | Resume-to-job match: API + MCP reference, skill lexicon, ranking, privacy |
