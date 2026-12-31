@@ -417,6 +417,9 @@ IMPLICIT_ANNUAL_CURRENCIES: frozenset[str] = frozenset(
 )
 """Currencies whose unlabeled amounts of :data:`IMPLICIT_ANNUAL_MINIMUM` or more are yearly."""
 IMPLICIT_ANNUAL_MINIMUM = 10_000
+_LOWEST_YEARLY = 1_000
+_HIGHEST_HOURLY = 5_000
+"""A label can contradict its amount: ``Annual salary: $1 - $2``, ``Hourly rate: $222,500``."""
 MAX_TEXT_CHARS = 50_000
 """Characters of plain description text that are scanned."""
 
@@ -445,6 +448,8 @@ _MAGNITUDE_WORD = re.compile(
     r"\s*(?:millions?|billions?|trillions?|mil|mn|bn|mm|m|b)\b", re.IGNORECASE
 )
 _CLAUSE_BREAK = re.compile(r"[;!?\n|\u2022]|\.(?=\s|\Z)")
+_SLASH_AMOUNT = re.compile(r"/\s*[$\u00a3\u20ac\u20b9]")
+"""Another amount after a slash (``$90k base / $180k OTE``): its words are not this one's."""
 _FOLLOWING_INTERVAL = re.compile(
     rf"\A\s*(?:(?:{_CODES})\s*)?(?:gross\s+|base\s+)?(?:"
     r"(?P<hour>/\s*(?:hours|hour|hrs|hr|h)\b|(?:per|an|a)\s+hour\b|hourly\b|p/h\b)"
@@ -464,7 +469,8 @@ _PRECEDING_INTERVAL = re.compile(
 _ONE_SIDED = re.compile(
     r"(?:\bup\s+to|\bupto|\bfrom|\bstarting\s+(?:at|from)|\bstarts?\s+at|\bat\s+least"
     r"|\bminimum(?:\s+of)?|\bmin\.?|\bmaximum(?:\s+of)?|\bmax\.?|\bas\s+(?:much|high)\s+as"
-    r"|\bover|\bmore\s+than|\bin\s+excess\s+of|\bexceeding|\babove|\bnorth\s+of)\s*:?\s*\Z",
+    r"|\bover|\bmore\s+than|\bin\s+excess\s+of|\bexceeding|\babove|\bnorth\s+of"
+    r"|\baveraging)\s*:?\s*~?\s*\Z",
     re.IGNORECASE,
 )
 _OPEN_ENDED = re.compile(
@@ -477,7 +483,7 @@ _PAY_WORD = re.compile(
     r"|earn|earns|earning|earnings|income|remuneration|range|band)\b",
     re.IGNORECASE,
 )
-_PHRASE_TOKEN = re.compile(r"[A-Za-z][A-Za-z'-]*|[+&(),]")
+_PHRASE_TOKEN = re.compile(r"[A-Za-z][A-Za-z'-]*|[+&()]|,(?!\d)")
 _PHRASE_STOPS = frozenset(
     """
     + & ( ) , plus and with or but which that include includes including exclude excludes
@@ -500,6 +506,11 @@ _NOT_PAY_WORDS = frozenset(
     """.split()
 )
 """Words next to an amount that mark it as something other than base pay."""
+_ON_TARGET = re.compile(r"\bOTE\b|\bon[ -]target\b", re.IGNORECASE)
+"""On-target earnings include commission, so a range that is base pay is preferred."""
+_CODE_BEFORE_DOLLAR = re.compile(r"(?<![A-Za-z])([A-Z]{3})[ ]?\Z")
+_OTHER_DOLLAR_SIGN_CODES = frozenset({"ARS", "BRL", "CLP", "COP", "DOP", "TWD", "UYU"})
+"""Currencies written with ``$`` that are not read: ``COP $10.666.667`` is not in USD."""
 _SPACE_LIKE = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u2007": " "})
 _BLOCK_TAG = re.compile(
     r"<\s*/?\s*(?:p|br|li|ul|ol|div|h[1-6]|tr|td|th|table|section)\b[^<>]{0,500}>",
@@ -541,6 +552,12 @@ def _token(match: re.Match[str]) -> _Token | None:
         for marker in (match.group("pre"), match.group("precode"), match.group("post"))
         if marker
     ]
+    code = _CODE_BEFORE_DOLLAR.search(match.string, max(0, match.start() - 5), match.start())
+    if match.group("pre") == _DOLLAR and code is not None:
+        if code.group(1) in _OTHER_DOLLAR_SIGN_CODES:
+            markers = [_CONFLICT]
+        elif code.group(1) in TEXT_CURRENCY_CODES:
+            markers.append(code.group(1))
     specific = {marker for marker in markers if marker != _DOLLAR}
     currency: str | None = None
     if len(specific) == 1:
@@ -601,11 +618,13 @@ def _clause_before(text: str, start: int) -> str:
 
 
 def _clause_after(text: str, end: int) -> str:
-    """Up to 48 characters after ``end``, up to the first clause break."""
+    """Up to 48 characters after ``end``, up to a clause break or a slash and an amount."""
 
     window = text[end : end + 48]
-    found = _CLAUSE_BREAK.search(window)
-    return window[: found.start()] if found else window
+    for boundary in (_CLAUSE_BREAK, _SLASH_AMOUNT):
+        found = boundary.search(window)
+        window = window[: found.start()] if found else window
+    return window
 
 
 def _phrase(words: list[str]) -> list[str]:
@@ -656,6 +675,14 @@ def _currency(tokens: tuple[_Token, ...]) -> str | None:
     return "USD" if markers else None
 
 
+def _is_on_target(text: str, tokens: tuple[_Token, ...]) -> bool:
+    """Whether the words next to a candidate call it on-target earnings."""
+
+    before = re.split(r"\d", _clause_before(text, tokens[0].start))[-1]
+    after = _phrase(_PHRASE_TOKEN.findall(_clause_after(text, tokens[-1].end)))
+    return any(_ON_TARGET.search(words) for words in (before, " ".join(after)))
+
+
 def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:
     """Accept one candidate as pay, or reject it (see :func:`compensation_from_text`)."""
 
@@ -671,7 +698,12 @@ def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:
         return None
     words_after = _phrase(_PHRASE_TOKEN.findall(after))
     words_before = _phrase(_PHRASE_TOKEN.findall(before)[::-1])
-    if _NOT_PAY_WORDS.intersection([*words_after, *words_before]):
+    words_outside: list[str] = []
+    opening = before.rfind("(")
+    if opening > before.rfind(")") and not _PAY_WORD.search(before[opening:]):
+        # "Funding for compute (~$15k/month)": the words before the bracket name the amount.
+        words_outside = _phrase(_PHRASE_TOKEN.findall(before[:opening])[::-1])
+    if _NOT_PAY_WORDS.intersection([*words_after, *words_before, *words_outside]):
         return None
     # An interval lead-in counts only in the phrase right before the amount ("Hourly
     # rate: $25"), not anywhere in the clause ("weekly meetings and a salary of $120k").
@@ -687,6 +719,11 @@ def _evaluate(text: str, tokens: tuple[_Token, ...]) -> Compensation | None:
         ):
             return None
         interval = PayInterval.YEAR
+    if currency in IMPLICIT_ANNUAL_CURRENCIES and (
+        (interval is PayInterval.YEAR and high < _LOWEST_YEARLY)
+        or (interval is PayInterval.HOUR and low > _HIGHEST_HOURLY)
+    ):
+        return None
     snippet = text[start : end + (cue.end() if cue else 0)]
     return make_compensation(low, high, currency, interval, CompensationSource.DESCRIPTION, snippet)
 
@@ -709,7 +746,8 @@ def compensation_from_text(text: str | None) -> Compensation | None:
 
     When several ranges are accepted, those in the first range's currency and
     interval are combined into their widest envelope (lowest minimum, highest
-    maximum), e.g. one range per office location; others are ignored.
+    maximum), e.g. one range per office location; others are ignored. On-target earnings
+    (``OTE``) count only when the posting states no other pay.
 
     Args:
         text: Posting description (plain text or HTML).
@@ -722,11 +760,13 @@ def compensation_from_text(text: str | None) -> Compensation | None:
         return None
     plain = _plain_text(text)
     tokens = [token for token in map(_token, _AMOUNT.finditer(plain)) if token is not None]
-    accepted = [
-        found
-        for found in (_evaluate(plain, candidate) for candidate in _candidates(plain, tokens))
-        if found is not None
+    evaluated = [
+        (found, _is_on_target(plain, candidate))
+        for candidate in _candidates(plain, tokens)
+        if (found := _evaluate(plain, candidate)) is not None
     ]
+    base_pay = [found for found, on_target in evaluated if not on_target]
+    accepted = base_pay or [found for found, _ in evaluated]
     if not accepted:
         return None
     first = accepted[0]
