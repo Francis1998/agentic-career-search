@@ -14,25 +14,26 @@ supplies every description.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
-from urllib.parse import urljoin, urlparse
+from collections.abc import Sequence
+from urllib.parse import quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
     JobCandidate,
-    company_from_url,
     find_location_text,
 )
 from autoapply_agent.adapters.board_api import (
     BoardApiAdapter,
     BoardPosting,
+    board_company,
     board_token,
     build_posting,
     records,
 )
 
 _SHORTCODE_PATTERN = re.compile(r"^[0-9A-Z]{6,}$")
+_BOARD_HOST = "apply.workable.com"
 _CONTAINER_CLASS_PATTERN = re.compile("posting|job|opening", re.IGNORECASE)
 
 
@@ -80,7 +81,7 @@ class WorkableAdapter(BoardApiAdapter):
                     external_id=self._extract_external_id(absolute_url),
                     title=title,
                     location=self._extract_location(anchor),
-                    company=company_from_url(base_url),
+                    company=board_company(base_url, _BOARD_HOST),
                     url=absolute_url,
                     raw={"source": "workable"},
                 )
@@ -94,7 +95,7 @@ class WorkableAdapter(BoardApiAdapter):
         """Public account endpoint; ``details=true`` is what adds the descriptions."""
 
         account = board_token(base_url)
-        if (urlparse(base_url).hostname or "").lower() != "apply.workable.com" or account in (
+        if (urlparse(base_url).hostname or "").lower() != _BOARD_HOST or account in (
             None,
             "api",
             "j",
@@ -102,24 +103,29 @@ class WorkableAdapter(BoardApiAdapter):
             return None
         return f"https://www.workable.com/api/accounts/{account}?details=true"
 
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read the account's published jobs; the account names the employer."""
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the ``jobs`` of an account response."""
 
-        jobs = records(document, "jobs")
-        company = document.get("name") if isinstance(document, dict) else None
-        for job in jobs:
-            place = [job.get(part) for part in ("city", "state", "country")]
-            posting = build_posting(
-                external_id=job.get("shortcode"),
-                title=job.get("title"),
-                url=job.get("url"),
-                location=", ".join(part for part in place if isinstance(part, str) and part),
-                company=company or company_from_url(base_url),
-                markup=[job.get("description")],
-                remote=job.get("telecommuting") is True,
-            )
-            if posting is not None:
-                yield posting
+        return records(document, "jobs")
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one published job.
+
+        The response links ``/j/{shortcode}``, a board page ``/{account}/j/{shortcode}/``.
+        """
+
+        code = record.get("shortcode")
+        place = [record.get(part) for part in ("city", "state", "country")]
+        return build_posting(
+            external_id=code,
+            title=record.get("title"),
+            url=record.get("url"),
+            page_url=f"https://{_BOARD_HOST}/{board_token(base_url)}/j/{quote(str(code))}/",
+            location=", ".join(part for part in place if isinstance(part, str) and part),
+            company=board_company(base_url, _BOARD_HOST),
+            markup=[record.get("description")],
+            remote=record.get("telecommuting") is True,
+        )
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:

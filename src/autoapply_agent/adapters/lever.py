@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from html import escape
 from urllib.parse import urljoin, urlparse
 
@@ -33,6 +33,7 @@ class LeverAdapter(BoardApiAdapter):
     """Fetch jobs from public Lever postings pages, descriptions from the Postings API."""
 
     adapter_name = "lever"
+    _api_filters = frozenset({"location", "commitment", "team", "department", "level"})
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Lever postings HTML.
@@ -128,28 +129,30 @@ class LeverAdapter(BoardApiAdapter):
             return None
         return f"https://{api_host}/v0/postings/{site}?mode=json"
 
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read Postings API jobs: description, titled lists, closing text, pay text."""
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the postings of a Postings API response, which is a plain list."""
 
-        for job in records(document):
-            categories, sections = job.get("categories"), job.get("lists")
-            markup = [job.get("description")]
-            for section in sections if isinstance(sections, list) else []:
-                if isinstance(section, dict):
-                    heading = section.get("text")
-                    markup.append(escape(heading) if isinstance(heading, str) else None)
-                    markup.append(section.get("content"))
-            posting = build_posting(
-                external_id=job.get("id"),
-                title=job.get("text"),
-                url=job.get("hostedUrl"),
-                location=categories.get("location") if isinstance(categories, dict) else None,
-                company=self._company(base_url),
-                markup=[*markup, job.get("additional"), job.get("salaryDescription")],
-                remote=job.get("workplaceType") == "remote",
-            )
-            if posting is not None:
-                yield posting
+        return records(document)
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one posting: description, titled lists, closing text, pay text."""
+
+        categories, sections = record.get("categories"), record.get("lists")
+        markup = [record.get("description")]
+        for section in sections if isinstance(sections, list) else []:
+            if isinstance(section, dict):
+                heading = section.get("text")
+                markup.append(escape(heading) if isinstance(heading, str) else None)
+                markup.append(section.get("content"))
+        return build_posting(
+            external_id=record.get("id"),
+            title=record.get("text"),
+            url=record.get("hostedUrl"),
+            location=categories.get("location") if isinstance(categories, dict) else None,
+            company=self._company(base_url),
+            markup=[*markup, record.get("additional"), record.get("salaryDescription")],
+            remote=record.get("workplaceType") == "remote",
+        )
 
     @staticmethod
     def _apply_workplace(location: str | None, workplace: str) -> str | None:

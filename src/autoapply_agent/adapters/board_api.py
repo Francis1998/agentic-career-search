@@ -12,16 +12,18 @@ import asyncio
 import json
 import logging
 from abc import abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import httpx
 
 from autoapply_agent.adapters.base import (
+    CANCEL_CHECK,
     CareerSourceAdapter,
     JobCandidate,
     SourceAdapterError,
+    company_from_url,
     mark_remote,
 )
 from autoapply_agent.adapters.description import (
@@ -35,17 +37,26 @@ logger = logging.getLogger(__name__)
 
 MAX_BOARD_RESPONSE_BYTES = 32 * 1024 * 1024
 """Largest decompressed list response that is read (a board of 875 jobs measured 15 MB)."""
+_NEUTRAL_PARAMETERS = frozenset(
+    {"b", "embed", "for", "gh_src", "lang", "lever-origin", "lever-source", "lever-via", "lng"}
+)
+"""Query parameters of a board address that do not choose which jobs it shows."""
 _MAX_FIELD_CHARS = 256
 _MAX_URL_CHARS = 1024
 
 
 @dataclass(slots=True, frozen=True)
 class BoardPosting:
-    """One posting of a list response; ``markup`` holds its description parts as HTML."""
+    """One posting of a list response.
+
+    ``url`` is the link that the board page has for it, ``vendor_url`` the one in the
+    response, and ``markup`` holds the parts of the description as HTML.
+    """
 
     external_id: str
     title: str
     url: str
+    vendor_url: str
     location: str | None
     company: str | None
     markup: tuple[str, ...]
@@ -55,10 +66,13 @@ class BoardApiAdapter(CareerSourceAdapter):
     """Board-page adapter that also reads the vendor's list endpoint.
 
     The page stays the source of titles, links, locations and ids, so jobs keep their
-    identity. The list endpoint adds the description and the pay it states. When the page
-    lists no posting, because the board is drawn by JavaScript, the postings themselves
-    come from the endpoint.
+    identity. The list endpoint adds the description and the pay it states. When the page of
+    a whole board lists no posting, because the board is drawn by JavaScript, the postings
+    themselves come from the endpoint, with the links that such a page would have.
     """
+
+    _api_filters: frozenset[str] = frozenset()
+    """Filters that the board page and its list endpoint share, by the same name."""
 
     def __init__(self, user_agent: str) -> None:
         """Create adapter instance.
@@ -77,9 +91,49 @@ class BoardApiAdapter(CareerSourceAdapter):
     def _board_api_url(self, base_url: str) -> str | None:
         """List endpoint of the board, or None when ``base_url`` is not a hosted board."""
 
+    def _is_board_path(self, segments: list[str]) -> bool:
+        """Whether a URL path is that of a whole board, not of one posting or section."""
+
+        return len(segments) == 1
+
+    def _whole_board_api_url(self, base_url: str) -> str | None:
+        """List endpoint that returns exactly the jobs ``base_url`` shows, or None.
+
+        A filtered address, or that of one posting, must not turn into every job of the
+        company, so filters are passed on, and one the endpoint does not know gives None.
+        """
+
+        api_url = self._board_api_url(base_url)
+        parts = urlsplit(base_url)
+        filters = [
+            (name, value)
+            for name, value in parse_qsl(parts.query)
+            if name not in _NEUTRAL_PARAMETERS and not name.startswith("utm_")
+        ]
+        if (
+            api_url is None
+            or not self._is_board_path([part for part in parts.path.split("/") if part])
+            or any(name not in self._api_filters for name, _ in filters)
+        ):
+            return None
+        if not filters:
+            return api_url
+        return f"{api_url}{'&' if '?' in api_url else '?'}{urlencode(filters, quote_via=quote)}"
+
     @abstractmethod
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read the postings of a decoded list response, skipping unusable ones."""
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the job objects of a decoded list response (see :func:`records`)."""
+
+    @abstractmethod
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one job object; None, or a ``ValueError``, skips that job alone."""
+
+    def _tenant(self, url: str) -> str:
+        """Name the board a link belongs to: its host and first path segment by default."""
+
+        parts = urlsplit(url)
+        segments = [part for part in parts.path.split("/") if part]
+        return "/".join([parts.hostname or "", *map(unquote, segments[:1])]).lower()
 
     async def fetch_jobs(
         self, base_url: str, timeout_seconds: float, max_jobs: int
@@ -89,7 +143,7 @@ class BoardApiAdapter(CareerSourceAdapter):
         Args:
             base_url: Board URL.
             timeout_seconds: Timeout of the page request, and total time allowed for the
-                list request.
+                list request and reading its response.
             max_jobs: Maximum number of jobs.
 
         Returns:
@@ -102,34 +156,42 @@ class BoardApiAdapter(CareerSourceAdapter):
 
         html = await self._request_html(base_url, timeout_seconds, self._user_agent)
         jobs = self._parse_html(base_url, html, max_jobs)
-        api_url = self._board_api_url(base_url)
-        if api_url is None or max_jobs <= 0:
+        if max_jobs <= 0:
+            return jobs
+        hosted = self._board_api_url(base_url)
+        api_url = hosted if jobs else self._whole_board_api_url(base_url)
+        if api_url is None:
+            if hosted is not None:
+                logger.warning("board_filter_unsupported adapter=%s", self.adapter_name)
+            return jobs
+        cancelled = CANCEL_CHECK.get()
+        if cancelled is not None and await cancelled():
             return jobs
         try:
-            document = await self._request_board(api_url, timeout_seconds)
-            postings = list(self._board_postings(base_url, document))
-        except SourceAdapterError as exc:
+            async with asyncio.timeout(timeout_seconds):
+                body = await self._request_board(api_url, timeout_seconds)
+                # Decoding and cleaning a large board takes a while: keep the event loop free.
+                return await asyncio.to_thread(self._merge, base_url, jobs, body, max_jobs)
+        except (SourceAdapterError, TimeoutError) as exc:
+            reason = str(exc) or f"reading {api_url} took longer than {timeout_seconds:g} seconds"
             if not jobs:
-                raise
-            logger.warning("descriptions_unavailable adapter=%s error=%s", self.adapter_name, exc)
+                raise SourceAdapterError(reason) from exc
+            logger.warning(
+                "descriptions_unavailable adapter=%s error=%s", self.adapter_name, reason
+            )
             return jobs
-        if not jobs:
-            jobs = self._listed(postings, max_jobs)
-        # Cleaning up to max_jobs descriptions takes a while; keep the event loop free.
-        return await asyncio.to_thread(self._described, jobs, postings)
 
-    async def _request_board(self, api_url: str, timeout_seconds: float) -> object:
-        """Fetch and decode a list response within a total time and size.
+    async def _request_board(self, api_url: str, timeout_seconds: float) -> bytes:
+        """Fetch a list response of limited size.
 
         Raises:
-            SourceAdapterError: If the request fails or the response is unusable.
+            SourceAdapterError: If the request fails or the response is too large.
         """
 
         headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
         body = bytearray()
         try:
             async with (
-                asyncio.timeout(timeout_seconds),
                 httpx.AsyncClient(
                     timeout=timeout_seconds, follow_redirects=True, headers=headers
                 ) as client,
@@ -142,7 +204,7 @@ class BoardApiAdapter(CareerSourceAdapter):
                         raise SourceAdapterError(
                             f"response is larger than {MAX_BOARD_RESPONSE_BYTES} bytes: {api_url}"
                         )
-        except (TimeoutError, httpx.TimeoutException) as exc:
+        except httpx.TimeoutException as exc:
             raise SourceAdapterError(f"request timed out for {api_url}") from exc
         except httpx.HTTPStatusError as exc:
             raise SourceAdapterError(
@@ -150,10 +212,31 @@ class BoardApiAdapter(CareerSourceAdapter):
             ) from exc
         except httpx.RequestError as exc:
             raise SourceAdapterError(f"request failed for {api_url}: {exc!s}") from exc
+        return bytes(body)
+
+    def _merge(
+        self, base_url: str, jobs: list[JobCandidate], body: bytes, max_jobs: int
+    ) -> list[JobCandidate]:
+        """Describe the page's jobs, or list the board's own when the page had none.
+
+        Raises:
+            SourceAdapterError: If the response is not the expected JSON.
+        """
+
         try:
-            return json.loads(body)
+            # A Python hook makes the C decoder release the interpreter lock regularly.
+            document = json.loads(body, object_hook=lambda item: item)
         except (ValueError, RecursionError) as exc:
-            raise SourceAdapterError(f"invalid JSON from {api_url}") from exc
+            raise SourceAdapterError(f"invalid JSON in the job list of {base_url}") from exc
+        postings = []
+        for record in self._board_records(document):
+            try:
+                posting = self._board_posting(base_url, record)
+            except ValueError:  # for example a link such as "https://[bad"
+                continue
+            if posting is not None:
+                postings.append(posting)
+        return self._described(base_url, jobs or self._listed(postings, max_jobs), postings)
 
     def _listed(self, postings: Iterable[BoardPosting], max_jobs: int) -> list[JobCandidate]:
         """Turn the first ``max_jobs`` distinct postings into candidates."""
@@ -175,14 +258,19 @@ class BoardApiAdapter(CareerSourceAdapter):
             )
         return list(jobs.values())
 
-    @staticmethod
-    def _described(jobs: list[JobCandidate], postings: list[BoardPosting]) -> list[JobCandidate]:
-        """Add each job's description, and the pay it states, matched by posting id."""
+    def _described(
+        self, base_url: str, jobs: list[JobCandidate], postings: list[BoardPosting]
+    ) -> list[JobCandidate]:
+        """Add each job's description, and the pay it states."""
 
-        markup = {posting.external_id: posting.markup for posting in postings}
+        by_id: dict[str, list[BoardPosting]] = {}
+        for posting in postings:
+            by_id.setdefault(posting.external_id, []).append(posting)
         described = []
         for job in jobs:
-            text = description_text("\n<br>".join(markup.get(job.external_id or "", ())))
+            text = description_text(
+                "\n<br>".join(self._markup_of(base_url, job, by_id.get(job.external_id or "", [])))
+            )
             if text:
                 # Pay is often stated last, so it is read before the text is cut.
                 job = replace(
@@ -195,6 +283,23 @@ class BoardApiAdapter(CareerSourceAdapter):
                 )
             described.append(job)
         return described
+
+    def _markup_of(
+        self, base_url: str, job: JobCandidate, same_id: list[BoardPosting]
+    ) -> tuple[str, ...]:
+        """Description of the one posting that is certainly ``job``, else nothing.
+
+        An id can repeat on another company's board, and a page can link to such a board,
+        so the job's link must also belong to this board.
+        """
+
+        if len({posting.markup for posting in same_id}) != 1:
+            return ()
+        try:
+            boards = {self._tenant(base_url), *(self._tenant(item.vendor_url) for item in same_id)}
+            return same_id[0].markup if self._tenant(job.url) in boards else ()
+        except ValueError:
+            return ()
 
 
 def board_token(base_url: str) -> str | None:
@@ -209,6 +314,19 @@ def board_token(base_url: str) -> str | None:
 
     segments = [part for part in urlsplit(base_url).path.split("/") if part]
     return encode_token(unquote(segments[0])) if segments else None
+
+
+def board_company(base_url: str, board_host: str) -> str:
+    """Name the employer: the board's name on ``board_host``, else the site's host.
+
+    Every company shares the host of such boards, so the host would make equal titles of
+    two companies look like one job.
+    """
+
+    segments = [part for part in urlsplit(base_url).path.split("/") if part]
+    if segments and (urlsplit(base_url).hostname or "").lower() == board_host:
+        return unquote(segments[0])
+    return company_from_url(base_url)
 
 
 def encode_token(token: str) -> str | None:
@@ -254,25 +372,28 @@ def build_posting(
     company: object,
     markup: Iterable[object],
     remote: bool = False,
+    page_url: str | None = None,
 ) -> BoardPosting | None:
-    """Build a posting from response values, or None without an id, title or web link."""
+    """Build a posting from response values, or None without an id, title or web link.
+
+    ``page_url`` is the link on the board page, if it differs from the response's ``url``:
+    a job must keep one link, whichever of the two listed it.
+    """
 
     title_text = text_field(title)
     if not isinstance(external_id, str) or not external_id or title_text is None:
         return None
     if not isinstance(url, str) or len(url) > _MAX_URL_CHARS:
         return None
-    try:
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            return None
-    except ValueError:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
     place = text_field(location)
     return BoardPosting(
         external_id=external_id,
         title=title_text,
-        url=url,
+        url=page_url or url,
+        vendor_url=url,
         location=mark_remote(place) if remote else place,
         company=text_field(company),
         markup=tuple(part for part in markup if isinstance(part, str)),

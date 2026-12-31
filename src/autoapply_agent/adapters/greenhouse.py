@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from html import unescape
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -22,6 +22,9 @@ from autoapply_agent.adapters.board_api import (
     records,
 )
 
+_BLOCK_NAME = r"/?(?:p|div|ul|ol|li|br|h[1-6]|table|section)\b"
+_BLOCK = re.compile(rf"<{_BLOCK_NAME}", re.IGNORECASE)
+_ESCAPED_BLOCK = re.compile(rf"&lt;{_BLOCK_NAME}", re.IGNORECASE)
 _PAY_RANGE_BLOCK = re.compile(r"</div>\s*<div class=\"pay-range\">")
 """Greenhouse's pay block: the range's name in one ``div``, its amounts in the next."""
 
@@ -101,27 +104,50 @@ class GreenhouseAdapter(BoardApiAdapter):
             return None
         return f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
 
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read Job Board API jobs; ``content`` is HTML that was escaped exactly once.
+    def _is_board_path(self, segments: list[str]) -> bool:
+        """Boards are ``/{board}`` or the embedded ``/embed/job_board``."""
+
+        return len(segments) == 1 or segments == ["embed", "job_board"]
+
+    def _tenant(self, url: str) -> str:
+        """Name a hosted board by its board name, any other site by its host."""
+
+        return (self._board_name(url) or urlparse(url).hostname or "").lower()
+
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the ``jobs`` of a Job Board API response."""
+
+        return records(document, "jobs")
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one Job Board API job."""
+
+        number, place, content = record.get("id"), record.get("location"), record.get("content")
+        return build_posting(
+            external_id=str(number) if isinstance(number, int) else number,
+            title=record.get("title"),
+            url=record.get("absolute_url"),
+            location=place.get("name") if isinstance(place, dict) else None,
+            company=self._company(base_url),
+            markup=[self._content_markup(content)] if isinstance(content, str) else [],
+        )
+
+    @staticmethod
+    def _content_markup(content: str) -> str:
+        """Turn the API's ``content`` into HTML.
+
+        It is HTML that was escaped, once on the boards checked and twice in Greenhouse's
+        own documentation. A second round is needed only if the first one left escaped
+        block elements and no real ones, so ``List&lt;String&gt;`` in a text stays as it is.
 
         A pay range is put on the line of its name (``US Salary Range: $90,000 - $120,000``),
         because an amount counts as pay only next to words that say so.
         """
 
-        for job in records(document, "jobs"):
-            number, place, content = job.get("id"), job.get("location"), job.get("content")
-            posting = build_posting(
-                external_id=str(number) if isinstance(number, int) else number,
-                title=job.get("title"),
-                url=job.get("absolute_url"),
-                location=place.get("name") if isinstance(place, dict) else None,
-                company=self._company(base_url),
-                markup=[_PAY_RANGE_BLOCK.sub(": ", unescape(content))]
-                if isinstance(content, str)
-                else [],
-            )
-            if posting is not None:
-                yield posting
+        markup = unescape(content)
+        if _ESCAPED_BLOCK.search(markup) and not _BLOCK.search(markup):
+            markup = unescape(markup)
+        return _PAY_RANGE_BLOCK.sub(": ", markup)
 
     @classmethod
     def _company(cls, base_url: str) -> str:

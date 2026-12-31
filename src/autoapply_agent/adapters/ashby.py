@@ -13,19 +13,19 @@ postings API, which also supplies every description.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
-from urllib.parse import unquote, urljoin, urlparse
+from collections.abc import Sequence
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
     JobCandidate,
-    company_from_url,
     find_location_text,
 )
 from autoapply_agent.adapters.board_api import (
     BoardApiAdapter,
     BoardPosting,
+    board_company,
     board_token,
     build_posting,
     records,
@@ -35,6 +35,7 @@ _UUID_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
+_BOARD_HOST = "jobs.ashbyhq.com"
 _CONTAINER_CLASS_PATTERN = re.compile("posting|job", re.IGNORECASE)
 
 
@@ -82,7 +83,7 @@ class AshbyAdapter(BoardApiAdapter):
                     external_id=self._extract_external_id(absolute_url),
                     title=title,
                     location=self._extract_location(anchor),
-                    company=company_from_url(base_url),
+                    company=board_company(base_url, _BOARD_HOST),
                     url=absolute_url,
                     raw={"source": "ashby"},
                 )
@@ -96,28 +97,30 @@ class AshbyAdapter(BoardApiAdapter):
         """Job postings API of a board hosted on ``jobs.ashbyhq.com``."""
 
         board = board_token(base_url)
-        if (urlparse(base_url).hostname or "").lower() != "jobs.ashbyhq.com" or board is None:
+        if (urlparse(base_url).hostname or "").lower() != _BOARD_HOST or board is None:
             return None
         return f"https://api.ashbyhq.com/posting-api/job-board/{board}"
 
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read listed jobs; ``isRemote`` is also true for hybrid jobs, so it is not used."""
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the ``jobs`` of a job postings API response."""
 
-        for job in records(document, "jobs"):
-            url = job.get("jobUrl")
-            if job.get("isListed") is False or not isinstance(url, str):
-                continue
-            posting = build_posting(
-                external_id=self._extract_external_id(url),
-                title=job.get("title"),
-                url=url,
-                location=job.get("location"),
-                company=unquote(board_token(base_url) or ""),
-                markup=[job.get("descriptionHtml")],
-                remote=job.get("workplaceType") == "Remote",
-            )
-            if posting is not None:
-                yield posting
+        return records(document, "jobs")
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one listed job; ``isRemote`` is also true for hybrid jobs, so it is not used."""
+
+        url = record.get("jobUrl")
+        if record.get("isListed") is False or not isinstance(url, str):
+            return None
+        return build_posting(
+            external_id=self._extract_external_id(url),
+            title=record.get("title"),
+            url=url,
+            location=record.get("location"),
+            company=board_company(base_url, _BOARD_HOST),
+            markup=[record.get("descriptionHtml")],
+            remote=record.get("workplaceType") == "Remote",
+        )
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:

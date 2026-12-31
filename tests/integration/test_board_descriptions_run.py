@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autoapply_agent.adapters.greenhouse import GreenhouseAdapter
+from autoapply_agent.adapters.workable import WorkableAdapter
 from autoapply_agent.core.config import Settings
 from autoapply_agent.main import create_app
 
@@ -31,17 +34,115 @@ def _capture(client: TestClient) -> str:
     return run_id
 
 
+def test_job_listed_by_the_page_and_later_by_the_endpoint_is_one_posting(
+    sqlite_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two answers of Workable link and name one job differently."""
+
+    pages = iter(
+        [
+            '<li class="job"><a href="/acme/j/DF694D45CA/">Platform Engineer</a>'
+            '<span class="location">Berlin</span></li>',
+            "<div id='app'></div>",
+        ],
+    )
+    job = {
+        "shortcode": "DF694D45CA",
+        "title": "Platform Engineer",
+        "url": "https://apply.workable.com/j/DF694D45CA",
+        "city": "Berlin",
+        "description": "<p>Kubernetes</p>",
+    }
+
+    async def page(*_: object) -> str:
+        return next(pages)
+
+    async def account(*_: object) -> bytes:
+        return json.dumps({"name": "Acme GmbH", "jobs": [job]}).encode()
+
+    monkeypatch.setattr(WorkableAdapter, "_request_html", page)
+    monkeypatch.setattr(WorkableAdapter, "_request_board", account)
+    settings = Settings(
+        DATABASE_URL=sqlite_database_url,
+        WORKER_POLL_INTERVAL_SECONDS=0.05,
+        ENABLE_WORKER=True,
+        ENVIRONMENT="test",
+    )
+    with TestClient(create_app(settings)) as client:
+        base_url = "https://apply.workable.com/acme/"
+        source = {"name": "acme", "source_type": "workable", "base_url": base_url}
+        assert client.post("/source-configs", json=source).status_code == 201
+        saved = client.post("/saved-searches", json={"name": "all", "filters": {}}).json()
+        _capture(client)
+        new = f"/saved-searches/{saved['id']}/new"
+        seen = {"seen_keys": client.get(new).json()["seen_keys"]}
+        assert len(seen["seen_keys"]) == 1
+        client.post(f"/saved-searches/{saved['id']}/seen", json=seen).raise_for_status()
+        first, second = (
+            client.get("/jobs", params={"dedupe": True}).json(),
+            client.get("/jobs").json() if _capture(client) else [],
+        )
+        assert [len(first), len(second)] == [1, 2]
+        assert len({job["url"] for job in second}) == 1
+        assert len(client.get("/jobs", params={"dedupe": True}).json()) == 1
+        assert client.get("/jobs/feed.atom").text.count("<entry>") == 1
+        assert client.get(new).json()["seen_keys"] == []
+        tracked = [
+            client.post("/applications", json={"job_id": job["id"]}).status_code for job in second
+        ]
+        assert tracked == [201, 409]
+
+
+def test_run_cancelled_while_the_page_loads_does_not_ask_for_the_list(
+    sqlite_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page_requested, cancel_sent = threading.Event(), threading.Event()
+    list_requests: list[object] = []
+
+    async def page(*_: object) -> str:
+        page_requested.set()
+        await asyncio.to_thread(cancel_sent.wait, 10)
+        return (FIXTURES / "board.html").read_text(encoding="utf-8")
+
+    async def postings(*arguments: object) -> bytes:
+        list_requests.append(arguments)
+        return (FIXTURES / "jobs.json").read_bytes()
+
+    monkeypatch.setattr(GreenhouseAdapter, "_request_html", page)
+    monkeypatch.setattr(GreenhouseAdapter, "_request_board", postings)
+    settings = Settings(
+        DATABASE_URL=sqlite_database_url,
+        WORKER_POLL_INTERVAL_SECONDS=0.05,
+        ENABLE_WORKER=True,
+        ENVIRONMENT="test",
+    )
+    with TestClient(create_app(settings)) as client:
+        source = {"name": "tidewater", "source_type": "greenhouse", "base_url": BOARD_URL}
+        assert client.post("/source-configs", json=source).status_code == 201
+        run_id = client.post("/runs", json={}).json()["id"]
+        assert page_requested.wait(10)
+        client.post(f"/runs/{run_id}/cancel").raise_for_status()
+        cancel_sent.set()
+        for _ in range(200):
+            if client.get(f"/runs/{run_id}").json()["status"] == "cancelled":
+                break
+            time.sleep(0.05)
+        assert client.get(f"/runs/{run_id}").json()["status"] == "cancelled"
+        assert client.get("/jobs").json() == []
+    assert list_requests == []
+
+
 def test_descriptions_change_matching_and_pay_but_not_scores_or_feeds(
     sqlite_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def page(*_: object) -> str:
         return (FIXTURES / "board.html").read_text(encoding="utf-8")
 
-    async def no_postings(*_: object) -> object:
-        return {"jobs": []}
+    async def no_postings(*_: object) -> bytes:
+        return b'{"jobs": []}'
 
-    async def postings(*_: object) -> object:
-        return json.loads((FIXTURES / "jobs.json").read_text(encoding="utf-8"))
+    async def postings(*_: object) -> bytes:
+        return (FIXTURES / "jobs.json").read_bytes()
 
     monkeypatch.setattr(GreenhouseAdapter, "_request_html", page)
     settings = Settings(

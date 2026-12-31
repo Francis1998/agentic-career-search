@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -11,6 +13,13 @@ import httpx
 
 from autoapply_agent.services.compensation import Compensation
 
+CANCEL_CHECK: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar(
+    "cancel_check", default=None
+)
+"""Set by the worker around ``fetch_jobs``: tells whether the run was asked to stop.
+
+An adapter that makes more than one request awaits it before each further one.
+"""
 _LOCATION_CLASS_TOKEN = re.compile(r"(?:^|[-_])location", re.IGNORECASE)
 
 

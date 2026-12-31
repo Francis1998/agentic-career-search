@@ -164,15 +164,24 @@ and priority tier of a job do not use the text, and it is never sent to an LLM.
 For the five vendors, a run reads the board page as before and then makes **one more request
 per board**, never one per job. These endpoints are public and need no key.
 
-- **Jobs keep their identity.** Titles, links, locations and ids still come from the page.
+- **The page decides which jobs there are.** If it lists at least one, titles, links, locations
+  and ids come from the page, and the endpoint only adds text to jobs of the same board. Jobs
+  that only the endpoint knows are not added.
 - **If that request fails**, takes longer than the source's timeout in total, or answers more
   than 32 MB, the jobs are stored with titles only and the log says
   `descriptions_unavailable`.
 - **If the page lists no job**, the postings themselves come from the endpoint. Ashby and
   Workable boards and some Recruitee sites are drawn by JavaScript, so their pages have
   nothing to read. The same happens when a Greenhouse board address redirects to the
-  company's own site. If the endpoint fails too, the source fails with the reason instead
+  company's own site. A source can change between the two from one run to the next. The job
+  then keeps its id and its link, so `dedupe`, the Atom feed and the application tracker see
+  one posting. A saved search can show it once more if the page words the location
+  differently. If the endpoint fails too, the source fails with the reason instead
   of reporting an empty board.
+- **A filtered address stays filtered.** The filters `team`, `department`, `location`,
+  `commitment` and `level` of a Lever address are passed on. With any other filter, or with the
+  address of a single posting, a page without jobs gives no jobs, and the log says
+  `board_filter_unsupported`. For Ashby and Workable, register the plain board address.
 - **Only hosted board addresses** such as `https://jobs.ashbyhq.com/acme` have an endpoint.
   On a company's own domain the adapters read the page only; try `jsonld` there.
 

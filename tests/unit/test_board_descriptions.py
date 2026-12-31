@@ -16,7 +16,7 @@ import pytest
 
 from autoapply_agent.adapters import board_api
 from autoapply_agent.adapters.ashby import AshbyAdapter
-from autoapply_agent.adapters.base import JobCandidate, SourceAdapterError
+from autoapply_agent.adapters.base import CANCEL_CHECK, JobCandidate, SourceAdapterError
 from autoapply_agent.adapters.description import description_text
 from autoapply_agent.adapters.greenhouse import GreenhouseAdapter
 from autoapply_agent.adapters.lever import LeverAdapter
@@ -161,7 +161,7 @@ BOARDS = [
             "platform-engineer",
             "https://acme.recruitee.com/o/platform-engineer",
             "Remote - Berlin, Germany",
-            "Acme GmbH",
+            "acme.recruitee.com",
         ),
         id="recruitee",
     ),
@@ -174,9 +174,9 @@ BOARDS = [
         "Run it.\nKubernetes\nTerraform",
         (
             "DF694D45CA",
-            "https://apply.workable.com/j/DF694D45CA",
+            "https://apply.workable.com/acme/j/DF694D45CA/",
             "Berlin, Germany",
-            "Acme GmbH",
+            "acme",
         ),
         id="workable",
     ),
@@ -468,3 +468,193 @@ async def test_decision_and_llm_prompt_do_not_read_the_description(
     assert decisions[0] == decisions[1]
     prompts = {LLMEnrichmentService._build_prompt(job, None, []) for job in (plain, described)}
     assert len(prompts) == 1
+
+
+@pytest.mark.parametrize(
+    ("adapter", "base_url", "page", "api_url", "api", "description", "listed"), BOARDS
+)
+async def test_one_unusable_record_does_not_cost_the_others(
+    serve: Callable[[Handler], list[str]],
+    adapter: Any,
+    base_url: str,
+    page: str,
+    api_url: str,
+    api: Any,
+    description: str,
+    listed: tuple[str, str, str, str],
+) -> None:
+    """A malformed link in one record failed the whole run."""
+
+    del page, api_url, description
+    records = api if isinstance(api, list) else api.get("jobs", api.get("offers"))
+    links = ("absolute_url", "hostedUrl", "jobUrl", "careers_url", "url")
+    broken = [
+        {name: "https://[bad" if name in links else value for name, value in records[-1].items()},
+        {name: 7 for name in records[-1]},
+        {name: ["x"] for name in records[-1]},
+        {},
+    ]
+    document = (
+        [*broken, *api]
+        if isinstance(api, list)
+        else {
+            name: [*broken, *value] if isinstance(value, list) else value
+            for name, value in api.items()
+        }
+    )
+    serve(_board(EMPTY_PAGE, document))
+
+    [job] = await _fetch(adapter, base_url)
+
+    assert (job.external_id, job.url, job.location, job.company) == listed
+
+
+async def test_description_of_another_companys_posting_is_not_attached(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    """Two companies can use one slug; a slug that is ambiguous describes nothing."""
+
+    page = (
+        '<a href="https://acme.recruitee.com/o/platform-engineer">Platform Engineer</a>'
+        '<a href="https://other.recruitee.com/o/platform-engineer">Platform Engineer</a>'
+    )
+    serve(_board(page, RECRUITEE_API))
+    ours, theirs = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert ours.raw is not None and "Kubernetes" in str(ours.raw["description"])
+    assert theirs.raw == {"source": "recruitee"} and theirs.compensation is None
+
+    offer = RECRUITEE_API["offers"][0]
+    serve(_board(page, {"offers": [offer, {**offer, "description": "<p>Something else</p>"}]}))
+    ours, theirs = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert ours.raw == theirs.raw == {"source": "recruitee"}
+
+
+async def test_description_reaches_links_on_the_companys_own_domain(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    offer = {
+        **RECRUITEE_API["offers"][0],
+        "careers_url": "https://careers.acme.com/o/platform-engineer",
+    }
+    page = '<a href="https://careers.acme.com/o/platform-engineer">Platform Engineer</a>'
+    serve(_board(page, {"offers": [offer]}))
+    [job] = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert job.url == offer["careers_url"]
+    assert job.raw is not None and "Kubernetes" in str(job.raw["description"])
+
+    serve(_board(EMPTY_PAGE, {"offers": [offer]}))
+    [job] = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert job.url == "https://acme.recruitee.com/o/platform-engineer"
+
+
+@pytest.mark.parametrize(
+    ("adapter", "base_url", "expected"),
+    [
+        (
+            LeverAdapter,
+            f"{LEVER}?team=Legal&location=London%2C+UK&location=Paris&lever-source=x",
+            "https://api.lever.co/v0/postings/acme?mode=json"
+            "&team=Legal&location=London%2C%20UK&location=Paris",
+        ),
+        (LeverAdapter, f"{LEVER}?workplaceType=remote", None),
+        (LeverAdapter, f"{LEVER}/{UUID}", None),
+        (GreenhouseAdapter, f"{GREENHOUSE}?departments[]=4", None),
+        (GreenhouseAdapter, f"{GREENHOUSE}/jobs/101", None),
+        (
+            GreenhouseAdapter,
+            "https://boards.greenhouse.io/embed/job_board?for=acme&b=https%3A%2F%2Facme.com",
+            "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true",
+        ),
+        (AshbyAdapter, f"{ASHBY}?departmentId=4", None),
+        (
+            AshbyAdapter,
+            f"{ASHBY}?utm_source=x",
+            "https://api.ashbyhq.com/posting-api/job-board/acme",
+        ),
+        (RecruiteeAdapter, f"{RECRUITEE}o/platform-engineer", None),
+        (RecruiteeAdapter, f"{RECRUITEE}l/de", "https://acme.recruitee.com/api/offers/"),
+        (WorkableAdapter, f"{WORKABLE}j/DF694D45CA/", None),
+    ],
+)
+async def test_empty_filtered_page_never_becomes_the_unfiltered_board(
+    serve: Callable[[Handler], list[str]], adapter: Any, base_url: str, expected: str | None
+) -> None:
+    requested = serve(_board(EMPTY_PAGE, httpx.Response(503)))
+
+    if expected is None:
+        assert await _fetch(adapter, base_url) == []
+    else:
+        with pytest.raises(SourceAdapterError):
+            await _fetch(adapter, base_url)
+
+    assert requested[1:] == ([expected] if expected else [])
+
+
+async def test_cancelled_run_makes_no_second_request(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    async def cancelled() -> bool:
+        return True
+
+    page = '<div class="opening"><a href="/acme/jobs/101">Platform Engineer</a></div>'
+    requested = serve(_board(page, GREENHOUSE_API))
+    token = CANCEL_CHECK.set(cancelled)
+    try:
+        [job] = await _fetch(GreenhouseAdapter, GREENHOUSE)
+    finally:
+        CANCEL_CHECK.reset(token)
+
+    assert requested == [GREENHOUSE]
+    assert job.raw == {"source": "greenhouse"}
+
+
+async def test_reading_a_large_response_is_timed_and_leaves_the_event_loop_free(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    job = {**GREENHOUSE_API["jobs"][0], "content": "x " * 60}  # type: ignore[index]
+    body = json.dumps({"jobs": [job] * 60_000}).encode()
+    page = '<div class="opening"><a href="/acme/jobs/101">Platform Engineer</a></div>'
+    serve(_board(page, httpx.Response(200, content=body)))
+    pauses = [0.0]
+
+    async def watch() -> None:
+        while True:
+            before = time.monotonic()
+            await asyncio.sleep(0.001)
+            pauses.append(time.monotonic() - before)
+
+    watcher = asyncio.create_task(watch())
+    started = time.monotonic()
+    [found] = await GreenhouseAdapter(user_agent="test-agent").fetch_jobs(
+        GREENHOUSE, timeout_seconds=0.05, max_jobs=5
+    )
+    elapsed = time.monotonic() - started
+    watcher.cancel()
+
+    assert found.raw == {"source": "greenhouse"}
+    assert elapsed < 0.5, elapsed
+    assert max(pauses) < 0.25, max(pauses)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            escape(escape("<p>Run it.</p><script>x()</script><ul><li>Go</li><li>SQL</li></ul>")),
+            "Run it.\nGo\nSQL",
+        ),
+        ("Plain start. &amp;lt;p&amp;gt;Kafka&amp;lt;/p&amp;gt;", "Plain start.\nKafka"),
+        (escape("<p>Know the &lt;div&gt; tag</p>"), "Know the <div> tag"),
+        ("Return List&amp;lt;String&amp;gt; fast", "Return List<String> fast"),
+    ],
+    ids=["twice", "documented", "literal-tag", "generic"],
+)
+async def test_greenhouse_content_escaped_twice_is_still_read_as_html(
+    serve: Callable[[Handler], list[str]], content: str, expected: str
+) -> None:
+    job = {**GREENHOUSE_API["jobs"][0], "content": content}  # type: ignore[index]
+    serve(_board(EMPTY_PAGE, {"jobs": [job]}))
+
+    [found] = await _fetch(GreenhouseAdapter, GREENHOUSE)
+
+    assert found.raw is not None and found.raw["description"] == expected

@@ -14,8 +14,8 @@ description.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
-from urllib.parse import urljoin, urlparse
+from collections.abc import Sequence
+from urllib.parse import quote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -100,23 +100,41 @@ class RecruiteeAdapter(BoardApiAdapter):
             return None
         return f"https://{host}/api/offers/"
 
-    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
-        """Read published offers; the description and the requirements are two fields."""
+    def _is_board_path(self, segments: list[str]) -> bool:
+        """The site's home page lists every job, also in another language (``/l/de``)."""
 
-        for offer in records(document, "offers"):
-            if offer.get("status") not in (None, "published"):
-                continue
-            posting = build_posting(
-                external_id=offer.get("slug"),
-                title=offer.get("title"),
-                url=offer.get("careers_url"),
-                location=offer.get("location"),
-                company=offer.get("company_name") or company_from_url(base_url),
-                markup=[offer.get("description"), offer.get("requirements")],
-                remote=offer.get("remote") is True,
-            )
-            if posting is not None:
-                yield posting
+        return not segments or (len(segments) == 2 and segments[0] == "l")
+
+    def _tenant(self, url: str) -> str:
+        """Name the site by its host: every company has its own."""
+
+        return (urlparse(url).hostname or "").lower()
+
+    def _board_records(self, document: object) -> list[dict[str, object]]:
+        """Return the ``offers`` of a Careers Site API response."""
+
+        return records(document, "offers")
+
+    def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
+        """Read one published offer; description and requirements are two fields.
+
+        ``careers_url`` can name the company's own domain. The link on the hosted site
+        leads there too, and it is the one that a page of that site has.
+        """
+
+        slug = record.get("slug")
+        if record.get("status") not in (None, "published") or not isinstance(slug, str):
+            return None
+        return build_posting(
+            external_id=slug,
+            title=record.get("title"),
+            url=record.get("careers_url"),
+            page_url=f"https://{(urlparse(base_url).hostname or '').lower()}/o/{quote(slug)}",
+            location=record.get("location"),
+            company=company_from_url(base_url),
+            markup=[record.get("description"), record.get("requirements")],
+            remote=record.get("remote") is True,
+        )
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:
