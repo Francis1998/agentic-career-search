@@ -25,6 +25,11 @@ from autoapply_agent.adapters.board_api import (
 _BLOCK_NAME = r"/?(?:p|div|ul|ol|li|br|h[1-6]|table|section)\b"
 _BLOCK = re.compile(rf"<{_BLOCK_NAME}", re.IGNORECASE)
 _ESCAPED_BLOCK = re.compile(rf"&lt;{_BLOCK_NAME}", re.IGNORECASE)
+_BOARD_URL = re.compile(
+    r"https://(?:job-)?boards\.greenhouse\.io/"
+    r"(?:(?!embed/?$)[\w-]+/?|embed/job_board/?\?for=[\w-]+)"
+)
+"""A Greenhouse board and nothing else: no job, department or other filter."""
 _PAY_RANGE_BLOCK = re.compile(r"</div>\s*<div class=\"pay-range\">")
 """Greenhouse's pay block: the range's name in one ``div``, its amounts in the next."""
 
@@ -113,6 +118,31 @@ class GreenhouseAdapter(BoardApiAdapter):
         """Name a hosted board by its board name, any other site by its host."""
 
         return (self._board_name(url) or urlparse(url).hostname or "").lower()
+
+    def _is_whole_board(
+        self, base_url: str, document: object, postings: list[BoardPosting]
+    ) -> bool:
+        """The Job Board API returns every job and states their number in ``meta.total``.
+
+        A job can link to the company's own site, but not to another Greenhouse board.
+        """
+
+        if _BOARD_URL.fullmatch(base_url) is None or not isinstance(document, dict):
+            return False
+        meta, listed = document.get("meta"), document.get("jobs")
+        total = meta.get("total") if isinstance(meta, dict) else None
+        # ``type``, because True is an int as well.
+        return (
+            isinstance(listed, list)
+            and type(total) is int
+            and total == len(listed) == len(postings)
+            and all(type(job.get("id")) is int for job in listed)
+            and all(
+                (self._board_name(posting.vendor_url) or self._board_name(base_url) or "").lower()
+                == self._tenant(base_url)
+                for posting in postings
+            )
+        )
 
     def _board_records(self, document: object) -> list[dict[str, object]]:
         """Return the ``jobs`` of a Job Board API response."""

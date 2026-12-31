@@ -28,6 +28,9 @@ _POSTING_ID_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_SITE_URL = re.compile(r"https://jobs\.(?:eu\.)?lever\.co/[\w.-]+/?")
+"""A Lever site and nothing else: no posting, team, location or other filter."""
+
 
 class LeverAdapter(BoardApiAdapter):
     """Fetch jobs from public Lever postings pages, descriptions from the Postings API."""
@@ -128,6 +131,19 @@ class LeverAdapter(BoardApiAdapter):
         if api_host is None or site is None:
             return None
         return f"https://{api_host}/v0/postings/{site}?mode=json"
+
+    def _is_whole_board(
+        self, base_url: str, document: object, postings: list[BoardPosting]
+    ) -> bool:
+        """The Postings API returns every public posting unless ``limit`` or ``skip`` is set."""
+
+        site = self._tenant(base_url)
+        return (
+            _SITE_URL.fullmatch(base_url) is not None
+            and isinstance(document, list)
+            and len(document) == len(postings)
+            and all(self._tenant(posting.vendor_url) == site for posting in postings)
+        )
 
     def _board_records(self, document: object) -> list[dict[str, object]]:
         """Return the postings of a Postings API response, which is a plain list."""

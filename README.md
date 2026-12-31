@@ -58,6 +58,8 @@ Job-search automation usually fails in practice because it:
   [source detection](docs/guides/SOURCE_DETECTION_GUIDE.md) works that out;
 - **shows yesterday's results again** → [saved searches](docs/guides/SAVED_SEARCHES_GUIDE.md)
   list only the matches you have not acknowledged yet;
+- **lets you prepare for a job that is gone** → [closed postings](docs/guides/CLOSED_POSTINGS_GUIDE.md)
+  names the tracked applications whose posting left its Greenhouse or Lever board;
 - **can't be asked about** → a read-only MCP server lets Claude Desktop, Claude Code,
   VS Code or Cursor search your feed and explain any score;
 - **depends on one LLM** → provider adapters for GPT, Claude, Gemini and Kimi can
@@ -257,6 +259,19 @@ the app cannot tell, it shows the job again.
 [SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) lists what that means when jobs
 are updated, re-posted or removed, and covers the Atom feed and MCP.
 
+Before you prepare for an interview, check that the job is still listed:
+
+```bash
+curl -sS localhost:8000/applications/postings | jq '.counts, .applications[].url'
+```
+
+![Closed postings demo: a tracked posting is unknown after one list without it and gone after the second](assets/demo/closed-postings.gif)
+
+"Gone" needs two complete lists of the board without the posting, at least an hour apart. They
+come from the vendor's own list endpoint, for Greenhouse and Lever boards; every other posting
+stays `unknown`. [CLOSED_POSTINGS_GUIDE.md](docs/guides/CLOSED_POSTINGS_GUIDE.md) explains what
+counts as evidence and covers reposts.
+
 For live data (not part of the offline demo), stop the seeded API and start it on a
 separate database with the worker enabled. Paste the link of a permitted public board, or of
 one job on it, create the source with the body that comes back, and scope the discovery run to
@@ -321,6 +336,7 @@ Cursor configuration examples, every tool, the audit log and a recorded session.
 | Offer workbench | `POST /offers/compare`: side-by-side comparison of 2–20 offers with 4-year custom vesting schedules, COL normalization, configurable comp/cash/PTO/work-mode weights, vesting-cliff & deadline risk flags, and JSON / Markdown / OWASP-safe CSV export | [Offer workbench guide](docs/guides/OFFER_WORKBENCH_GUIDE.md) |
 | Run schedules | `/schedules`: recurring discovery runs every N minutes (≥ 15) or on a 5-field cron in an IANA time zone (DST gaps skipped, repeated hours fire once); overlap `skip` / `buffer_one`, missed fires coalesced into one run, pause with a note, trigger now, deterministic jitter, exactly-once claims, append-only history, cron preview; MCP `list_schedules` / `get_schedule`; discovery only | [Run schedules guide](docs/guides/RUN_SCHEDULES_GUIDE.md) |
 | Saved searches | `/saved-searches`: named `GET /jobs` filters with new-match counts, `/new` (reading marks nothing), `/seen` (marks exactly the jobs you name) and an Atom feed; MCP `list_saved_searches` / `list_new_matches` | [Saved searches guide](docs/guides/SAVED_SEARCHES_GUIDE.md) |
+| Closed postings | `GET /applications/postings`: tracked applications whose posting is gone; `GET /jobs/lifecycle`: postings as `open`, `gone` or `unknown` with first and last seen, returns and reposts. From the complete lists of Greenhouse and Lever boards that runs recorded; never moves an application | [Closed postings guide](docs/guides/CLOSED_POSTINGS_GUIDE.md) |
 | AI assistants (MCP) | Read-only stdio MCP server: search, decision traces, plain-language score explanations, runs and events; audit log with hashed arguments | [MCP server guide](docs/guides/MCP_SERVER_GUIDE.md) |
 | LLM enrichment | Optional summaries from one [configured model](#llm-enrichment-current-model-stack) (GPT, Claude, Gemini or Kimi) | [CONFIGURATION.md](CONFIGURATION.md) |
 | Alerts | Poll the Atom feed; a separate fail-soft webhook helper can be called by integrations, not by the built-in worker | [Webhook guide](docs/guides/PRIORITY_ALERT_WEBHOOK_GUIDE.md) |
@@ -423,6 +439,7 @@ Then set matching API keys in `.env` (see `CONFIGURATION.md`).
 - `POST /applications` track a captured job (`404` unknown job, `409` already tracked); `GET /applications` list (`stage`, `company`, `q`, `follow_up=overdue|due|scheduled|none`, `due_within_days`, `include_archived`, `job_id`, `sort`, `limit`/`offset`)
 - `GET /applications/board` pipeline grouped by stage with counts; `GET /applications/{id}`; `PATCH /applications/{id}` move stage (`409` on illegal moves), notes, follow-up
 - `GET /applications/agenda` dated follow-ups and active interview rounds, local calendar days first and older tasks next (`timezone`, `days`, `limit`, `offset`)
+- `GET /applications/postings` tracked applications by the status of their posting, `gone` by default (`status`, `stage`, `limit`/`offset`); `GET /jobs/lifecycle` postings with status, history and reposts (`status`, `source_config_id`, `reposted`, `limit`, `before_id`)
 - `GET /applications/{id}/events` append-only timeline; `POST /applications/{id}/archive` / `unarchive`
 - `GET /applications/export?format=csv|jsonl` spreadsheet-safe export; `GET /applications/calendar.ics` follow-up calendar feed (list, board, export and calendar also take `source`, `source_config_id`, `applied_after` / `applied_before`)
 - `GET /applications/analytics` funnel, conversion, response times, breakdowns, weekly cohorts and stale applications with n and Wilson intervals (`as_of`, `timezone`, `stale_after_days`, `weeks`, `top`, `format=json|csv|markdown`)
@@ -457,6 +474,7 @@ MCP (stdio, read-only): `career-search-mcp` / `python -m autoapply_agent.mcp` �
 | [docs/guides/PAY_TRANSPARENCY_GUIDE.md](docs/guides/PAY_TRANSPARENCY_GUIDE.md) | Pay transparency: captured pay ranges, annualization, currency rules, salary filters and sort, exports, MCP |
 | [docs/guides/RUN_SCHEDULES_GUIDE.md](docs/guides/RUN_SCHEDULES_GUIDE.md) | Run schedules: interval / cron cadences, time zones and DST, overlap and misfire semantics, pause / resume / trigger, history, MCP |
 | [docs/guides/SAVED_SEARCHES_GUIDE.md](docs/guides/SAVED_SEARCHES_GUIDE.md) | Saved searches: daily use, what counts as new, acknowledging, Atom feed, MCP |
+| [docs/guides/CLOSED_POSTINGS_GUIDE.md](docs/guides/CLOSED_POSTINGS_GUIDE.md) | Closed postings: which tracked jobs are gone, what counts as evidence, reposts, limits |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, run lifecycle, events |
 | [docs/API.md](docs/API.md) | HTTP API reference |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables and provider profiles |

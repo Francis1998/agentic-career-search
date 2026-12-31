@@ -208,6 +208,64 @@ class Run(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class SourceRead(Base):
+    """One complete list of a board, as the vendor stated it to a run.
+
+    Written with the ``source.completed`` event, and only for a complete list. Anything else,
+    every run from before this table included, says nothing about closed postings.
+    """
+
+    __tablename__ = "source_reads"
+    __table_args__ = (
+        UniqueConstraint("run_id", "source_config_id", name="uq_source_reads_run_source"),
+        Index("ix_source_reads_board_id", "board", "id"),
+        Index("ix_source_reads_source_config_id_board", "source_config_id", "board"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(36), ForeignKey("runs.id"), nullable=False)
+    source_config_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("source_configs.id"), nullable=False
+    )
+    # The address of the source at that moment: once it changes, the board is not read any more.
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    board: Mapped[str] = mapped_column(String(512), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ListedPosting(Base):
+    """A posting that was on a board's list, under the vendor's id, as last described there."""
+
+    __tablename__ = "listed_postings"
+    __table_args__ = (
+        UniqueConstraint("board", "external_id", name="uq_listed_postings_board_external_id"),
+        Index("ix_listed_postings_board_title", "board", "title"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    board: Mapped[str] = mapped_column(String(512), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    company: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    url: Mapped[str] = mapped_column(String(1024), nullable=False)
+
+
+class PostingSighting(Base):
+    """A board's list contained a posting."""
+
+    __tablename__ = "posting_sightings"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    posting_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("listed_postings.id"), primary_key=True, autoincrement=False
+    )
+    source_read_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("source_reads.id"), primary_key=True, autoincrement=False
+    )
+
+
 class RunEvent(Base):
     """Persisted ordered event stream for run observability."""
 

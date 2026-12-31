@@ -1,0 +1,20 @@
+$ uv run --offline --frozen python scripts/demo_closed_postings.py
+# Oct 01 run: 3 postings on the board
+  tracking Data Engineer (applied) and Support Lead (saved)
+GET /applications/postings   open=2 gone=0 unknown=0
+# Oct 08 run: Data Engineer is not listed; one look is not proof
+GET /applications/postings   open=1 gone=0 unknown=1
+# Oct 09 run: the board answers 503; that proves nothing
+GET /applications/postings   open=1 gone=0 unknown=1
+# Oct 10 run: second complete list without it
+GET /applications/postings   open=1 gone=1 unknown=0
+  GONE since 2026-10-08: Data Engineer (application 2, applied)
+# Nov 02 run: Data Engineer is listed under a new id
+# Nov 20 run: taken down
+# Nov 21 run: still down
+# Dec 15 run: listed again under a third id
+GET /jobs/lifecycle?reposted=true
+  jobs.lever.co/acme/e5  open  seen 12-15 to 12-15, listed 3 times since 2026-10-01
+  jobs.lever.co/acme/d4  gone  seen 11-02 to 11-02, listed 3 times since 2026-10-01
+  jobs.lever.co/acme/a1  gone  seen 10-01 to 10-01, listed 3 times since 2026-10-01
+# Applications were not moved: applied, saved

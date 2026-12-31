@@ -109,7 +109,7 @@ acknowledged for that search. Each saved search keeps its own acknowledgements.
 | A job did not match before and matches now, for example because a new capture states its pay | New, even when it was first captured long ago. |
 | A job is stored late, or with a date in the past | New. |
 | You edit the filters | Acknowledged jobs stay acknowledged. Older jobs that only match the new filters are new, because this search never showed them. |
-| The job disappears from the board | The app keeps its captures, so an unacknowledged job stays in the list. Check the link before you rely on it. |
+| The job disappears from the board | The app keeps its captures, so an unacknowledged job stays in the list. For Greenhouse and Lever boards, [closed postings](CLOSED_POSTINGS_GUIDE.md) tells which ones are gone; otherwise check the link before you rely on it. |
 | A job row is deleted from the database | It leaves the list, unless another capture of the same job is left. If it is captured again, it stays seen if you had acknowledged it. |
 | `hours_old` is set and the job gets older than that | It no longer matches, so it leaves the list even if you never saw it. Leave `hours_old` out if you do not look every day. |
 

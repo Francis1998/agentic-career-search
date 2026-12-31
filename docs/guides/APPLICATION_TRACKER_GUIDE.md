@@ -400,6 +400,8 @@ to.
   [application analytics guide](APPLICATION_ANALYTICS_GUIDE.md).
 - Single user, no authentication of its own (like the rest of the API).
 - Tracks captured jobs only; manual cards for jobs found elsewhere are a possible follow-up.
+- `GET /applications/postings` tells which tracked jobs are no longer listed; it never moves a
+  card. See the [closed postings guide](CLOSED_POSTINGS_GUIDE.md).
 - No reminders are pushed (email or notifications); use the calendar feed or
   `follow_up=due`.
 - Contacts and interview rounds per card are covered by the

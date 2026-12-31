@@ -15,6 +15,7 @@ import threading
 from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Any, TypeGuard
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
@@ -33,6 +34,7 @@ from autoapply_agent.adapters.description import (
     description_text,
     printable,
 )
+from autoapply_agent.core.time import utc_now
 from autoapply_agent.services.compensation import compensation_from_text
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,8 @@ _NEUTRAL_PARAMETERS = frozenset(
     {"b", "embed", "for", "gh_src", "lang", "lever-origin", "lever-source", "lever-via", "lng"}
 )
 """Query parameters of a board address that do not choose which jobs it shows."""
+_MAX_AGE_DIGITS = 6
+"""An ``Age`` header with more digits means a copy that is weeks old, or nonsense."""
 _MAX_FIELD_CHARS = 256
 _MAX_URL_CHARS = 1024
 _MAX_ID_CHARS = 128
@@ -64,6 +68,38 @@ class BoardPosting:
     location: str | None
     company: str | None
     markup: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class BoardList:
+    """Every posting of one board at one moment, as the vendor's list endpoint states it.
+
+    ``board`` is the address of the list, which identifies the board. The times are those of
+    the list request alone.
+    """
+
+    board: str
+    postings: tuple[BoardPosting, ...]
+    started_at: datetime
+    finished_at: datetime
+
+
+class WholeResponse(bytes):
+    """Body of a plain ``200`` from the address that was asked, without a sign of more pages."""
+
+    started_at: datetime
+    finished_at: datetime
+
+
+class ListedJobs(list[JobCandidate]):
+    """Jobs of a source, with the complete list of its board that was read along with them.
+
+    The jobs can be fewer: they come from the page and stop at the job limit.
+    """
+
+    def __init__(self, jobs: Iterable[JobCandidate], board_list: BoardList) -> None:
+        super().__init__(jobs)
+        self.board_list = board_list
 
 
 class BoardApiAdapter(CareerSourceAdapter):
@@ -132,6 +168,49 @@ class BoardApiAdapter(CareerSourceAdapter):
     def _board_posting(self, base_url: str, record: dict[str, object]) -> BoardPosting | None:
         """Read one job object; None, or a ``ValueError``, skips that job alone."""
 
+    def _is_whole_board(
+        self, base_url: str, document: object, postings: list[BoardPosting]
+    ) -> bool:
+        """Say whether the source is a whole board and ``document`` states all of its postings.
+
+        ``postings`` were read from the document and have different ids. A wrong yes makes
+        listed postings look closed, so the default is no.
+        """
+
+        return False
+
+    def _board_list(
+        self,
+        base_url: str,
+        jobs: list[JobCandidate],
+        body: bytes,
+        document: object,
+        postings: list[BoardPosting],
+    ) -> BoardList | None:
+        """Return the complete list of the board, or None if anything about it is in doubt."""
+
+        api_url = self._board_api_url(base_url)
+        ids = {posting.external_id for posting in postings}
+        if (
+            api_url is None
+            or not isinstance(body, WholeResponse)
+            or len(ids) != len(postings)
+            or any(not external_id.strip() for external_id in ids)
+            # The page shows a job that the list lacks, so the list is not complete.
+            or any(job.external_id not in ids for job in jobs)
+            or not self._is_whole_board(base_url, document, postings)
+        ):
+            return None
+        try:
+            boards = {self._tenant(base_url), *(self._tenant(item.vendor_url) for item in postings)}
+            # A page with jobs of another board: their ids could mean something else here.
+            if any(self._tenant(job.url) not in boards for job in jobs):
+                return None
+        except ValueError:
+            return None
+        board = api_url.partition("?")[0]
+        return BoardList(board, tuple(postings), body.started_at, body.finished_at)
+
     def _tenant(self, url: str) -> str:
         """Name the board a link belongs to: its host and first path segment by default."""
 
@@ -151,7 +230,8 @@ class BoardApiAdapter(CareerSourceAdapter):
             max_jobs: Maximum number of jobs.
 
         Returns:
-            Parsed job candidates. If the list request fails, they carry titles only.
+            Parsed job candidates, as :class:`ListedJobs` if the list endpoint stated the
+            whole board. If the list request fails, they carry titles only.
 
         Raises:
             SourceAdapterError: If the page request fails, or if the page lists no
@@ -191,12 +271,16 @@ class BoardApiAdapter(CareerSourceAdapter):
     async def _request_board(self, api_url: str, timeout_seconds: float) -> bytes:
         """Fetch a list response of limited size.
 
+        Returns:
+            The body, as :class:`WholeResponse` unless it was redirected or is only a part.
+
         Raises:
             SourceAdapterError: If the request fails or the response is too large.
         """
 
         headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
         body = bytearray()
+        started_at = utc_now()
         try:
             async with (
                 httpx.AsyncClient(
@@ -219,7 +303,20 @@ class BoardApiAdapter(CareerSourceAdapter):
             ) from exc
         except httpx.RequestError as exc:
             raise SourceAdapterError(f"request failed for {api_url}: {exc!s}") from exc
-        return bytes(body)
+        age = response.headers.get("age", "0")
+        if (
+            response.status_code != httpx.codes.OK
+            or response.history
+            or "content-range" in response.headers
+            or "link" in response.headers
+            or not (age.isascii() and age.isdigit() and len(age) <= _MAX_AGE_DIGITS)
+        ):
+            return bytes(body)
+        whole = WholeResponse(body)
+        # A cached copy says what the board listed when the copy was made.
+        whole.started_at = started_at - timedelta(seconds=int(age))
+        whole.finished_at = utc_now()
+        return whole
 
     def _merge(
         self,
@@ -261,7 +358,8 @@ class BoardApiAdapter(CareerSourceAdapter):
         for job in jobs or self._listed(postings, max_jobs):
             check()
             described.append(self._described(base_url, job, by_id.get(job.external_id or "", [])))
-        return described
+        board_list = self._board_list(base_url, jobs, body, document, postings)
+        return described if board_list is None else ListedJobs(described, board_list)
 
     def _listed(self, postings: Iterable[BoardPosting], max_jobs: int) -> list[JobCandidate]:
         """Turn the first ``max_jobs`` distinct postings into candidates."""

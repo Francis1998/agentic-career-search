@@ -29,9 +29,9 @@ def test_upgrade_matches_the_models_and_downgrade_drops_only_the_new_tables(
     command.upgrade(config, PREVIOUS_HEAD)
     before = _schema(database_url)
 
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
 
-    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    assert len(ScriptDirectory.from_config(config).get_heads()) == 1
     assert set(_schema(database_url)) - set(before) == TABLES
     engine = create_sync_engine(database_url)
     with engine.connect() as connection:
@@ -45,7 +45,7 @@ def test_upgrade_matches_the_models_and_downgrade_drops_only_the_new_tables(
 
     command.downgrade(config, PREVIOUS_HEAD)
     assert _schema(database_url) == before
-    command.upgrade(config, "head")
+    command.upgrade(config, REVISION)
     assert set(_schema(database_url)) - set(before) == TABLES
 
 
