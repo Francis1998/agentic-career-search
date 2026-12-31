@@ -134,6 +134,7 @@ from autoapply_agent.api.routes_contacts import router as contacts_router
 from autoapply_agent.api.routes_health import router as health_router
 from autoapply_agent.api.routes_interviews import router as interviews_router
 from autoapply_agent.api.routes_jobs import router as jobs_router
+from autoapply_agent.api.routes_lifecycle import router as lifecycle_router
 from autoapply_agent.api.routes_match import router as match_router
 from autoapply_agent.api.routes_offers import router as offers_router
 from autoapply_agent.api.routes_runs import router as runs_router
@@ -164,8 +165,9 @@ def _create_api_router() -> APIRouter:
     router.include_router(health_router)
     router.include_router(source_configs_router)
     router.include_router(runs_router)
-    # Before the jobs router, whose /jobs/{job_id} would claim /jobs/skills.
+    # Before the jobs and applications routers, whose /{id} routes would claim these paths.
     router.include_router(skills_router)
+    router.include_router(lifecycle_router)
     router.include_router(jobs_router)
     router.include_router(match_router)
     router.include_router(offers_router)

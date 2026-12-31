@@ -10,6 +10,7 @@ from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from autoapply_agent.adapters.base import CANCEL_CHECK, CareerSourceAdapter, SourceAdapterError
+from autoapply_agent.adapters.board_api import ListedJobs
 from autoapply_agent.core.time import utc_now
 from autoapply_agent.db.models import Job, Run, RunStatus, SourceConfig, SourceType
 from autoapply_agent.services.agent_decision import AgentDecision, AgentDecisionEngine
@@ -17,6 +18,7 @@ from autoapply_agent.services.compensation import compensation_columns
 from autoapply_agent.services.events import append_run_event
 from autoapply_agent.services.llm_enrichment import LLMEnrichmentResult, LLMEnrichmentService
 from autoapply_agent.services.planning import DeterministicPlanningService
+from autoapply_agent.services.posting_lifecycle import record_board_list
 from autoapply_agent.services.runs import (
     HEARTBEAT_SECONDS,
     PROCESSING_STATUSES,
@@ -298,10 +300,11 @@ class InProcessWorker:
             return requested
 
         timeout_seconds = source_config.timeout_seconds or self._default_timeout_seconds
+        base_url = source_config.base_url
         cancel_check = CANCEL_CHECK.set(cancel_requested)
         try:
             jobs = await adapter.fetch_jobs(
-                base_url=source_config.base_url,
+                base_url=base_url,
                 timeout_seconds=timeout_seconds,
                 max_jobs=self._max_jobs_per_source,
             )
@@ -392,6 +395,23 @@ class InProcessWorker:
             inserted_count += 1
 
         await self._confirm_active(session, run.id)
+        if isinstance(jobs, ListedJobs):
+            try:
+                async with session.begin_nested():
+                    await record_board_list(
+                        session,
+                        jobs.board_list,
+                        run_id=run.id,
+                        source_config_id=source_config.id,
+                        base_url=base_url,
+                    )
+            except Exception as exc:  # the jobs matter more than the closed-posting record
+                logger.warning(
+                    "board_list_not_recorded run_id=%s source_config_id=%s error=%s",
+                    run.id,
+                    source_config.id,
+                    type(exc).__name__,
+                )
         await append_run_event(
             session,
             run.id,
