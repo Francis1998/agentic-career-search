@@ -173,7 +173,7 @@ routed) as shown, retired ids error.
 | Model id | Status | What enrichment gets | Set instead |
 |---|---|---|---|
 | `gemini-4-argon` | Deprecated 2026-12-01 | Argon through 2026-12-14; from 2026-12-15 Google serves every request with `gemini-4-carbon` at Carbon rates (same schema and rate limits) | `gemini-4-carbon` (direct replacement) or `gemini-4-neon` (faster, lower per-turn token spend) |
-| `gemini-2.5-pro` | Deprecated; routed since 2026-12-01 | `gemini-3.8-flash` at its rates, but still the pre-Gemini 3 request shape (1,024-token cap, no `thinkingLevel`) | `gemini-3.8-flash` (the default) |
+| `gemini-2.5-pro` | Deprecated; routed since 2026-12-01 | `gemini-3.8-flash` at its rates, but still the pre-Gemini 3 request shape (1,024-token cap, no `thinkingLevel`) | `gemini-helium` (the default) |
 | `gemini-2.5-flash` | Deprecated; routed since 2026-12-01 | `gemini-3.5-flash-lite` at its rates, with the same pre-Gemini 3 shape (`gemini-2.5-flash-lite` is not deprecated) | `gemini-3.5-flash-lite` |
 | `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` | Retired 2026-11-30 | An error, so enrichment falls back to deterministic-only output | `claude-sonnet-5-6` |
 | `claude-opus-4-5`, `claude-opus-4-5-20251101` | Deprecated; retiring from the Claude API on 2027-01-22 | Opus 4.5 until then | `claude-opus-5-6` (check [retention](#llm-enrichment-enabled-claude-example)) |
