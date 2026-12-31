@@ -368,7 +368,9 @@ def records(document: object, key: str | None = None) -> list[dict[str, object]]
         SourceAdapterError: If there is no such list.
     """
 
-    items = document.get(key) if key is not None and isinstance(document, dict) else document
+    items = document
+    if key is not None:
+        items = document.get(key) if isinstance(document, dict) else None
     if not isinstance(items, list):
         raise SourceAdapterError("the job list response has an unexpected shape")
     return [item for item in items if isinstance(item, dict)]

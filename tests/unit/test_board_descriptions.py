@@ -370,6 +370,64 @@ def test_only_hosted_boards_have_a_list_endpoint(
     assert adapter(user_agent="test-agent")._board_api_url(base_url) == expected
 
 
+@pytest.mark.parametrize(
+    ("adapter", "base_url"),
+    [
+        (GreenhouseAdapter, GREENHOUSE),
+        (AshbyAdapter, ASHBY),
+        (RecruiteeAdapter, RECRUITEE),
+        (WorkableAdapter, WORKABLE),
+    ],
+)
+async def test_bare_list_is_not_an_empty_board(
+    serve: Callable[[Handler], list[str]], adapter: Any, base_url: str
+) -> None:
+    """These vendors answer with an object; anything else says nothing about the jobs."""
+
+    serve(_board(EMPTY_PAGE, []))
+
+    with pytest.raises(SourceAdapterError, match="unexpected shape"):
+        await _fetch(adapter, base_url)
+
+
+async def test_remote_location_fits_its_column_from_the_page_and_the_endpoint(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    """PostgreSQL refused the 265 characters, which failed the whole run."""
+
+    place = "Berlin " * 36 + "Köln"
+    assert len(place) == 256
+    posting = {**LEVER_API[0], "categories": {"location": place}}
+    page = (
+        f'<div class="posting"><a class="posting-title" href="/acme/{UUID}">'
+        "<h5>Platform Engineer</h5></a>"
+        f'<span class="sort-by-location">{place}</span>'
+        '<span class="workplaceTypes">Remote</span></div>'
+    )
+
+    for html in (page, EMPTY_PAGE):
+        serve(_board(html, [posting]))
+        [job] = await _fetch(LeverAdapter, LEVER)
+        assert job.location == f"Remote - {place}"[:256]
+
+
+async def test_greenhouse_path_names_the_board_before_the_for_parameter(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    """``/gitlab?for=discord`` shows GitLab's jobs, so Discord's must not be read."""
+
+    requested = serve(_board(EMPTY_PAGE, GREENHOUSE_API))
+
+    [job] = await _fetch(GreenhouseAdapter, "https://job-boards.greenhouse.io/gitlab?for=discord")
+    await _fetch(GreenhouseAdapter, "https://boards.greenhouse.io/acme%2Dlabs")
+
+    assert job.company == "gitlab"
+    assert [url for url in requested if "api" in url] == [
+        "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true",
+        "https://boards-api.greenhouse.io/v1/boards/acme-labs/jobs?content=true",
+    ]
+
+
 async def test_greenhouse_content_is_unescaped_exactly_once(
     serve: Callable[[Handler], list[str]],
 ) -> None:

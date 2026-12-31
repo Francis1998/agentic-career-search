@@ -20,6 +20,7 @@ CANCEL_CHECK: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar(
 
 An adapter that makes more than one request awaits it before each further one.
 """
+_MAX_LOCATION_CHARS = 256
 _LOCATION_CLASS_TOKEN = re.compile(r"(?:^|[-_])location", re.IGNORECASE)
 
 
@@ -134,12 +135,14 @@ def mark_remote(location: str | None) -> str:
         location: Location text, possibly missing.
 
     Returns:
-        ``Remote - {location}``, ``Remote`` without a location, or ``location`` unchanged.
+        ``Remote - {location}``, ``Remote`` without a location, or ``location``, cut to the
+        length of the ``Job.location`` column.
     """
 
     if not location:
         return "Remote"
-    return location if "remote" in location.casefold() else f"Remote - {location}"
+    marked = location if "remote" in location.casefold() else f"Remote - {location}"
+    return marked[:_MAX_LOCATION_CHARS]
 
 
 def find_location_text(anchor: object, container_class_pattern: re.Pattern[str]) -> str | None:
