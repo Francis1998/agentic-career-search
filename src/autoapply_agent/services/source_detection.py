@@ -35,6 +35,7 @@ _JOB_ID = re.compile(
 )
 _COMEET_ID = re.compile(r"[0-9a-fA-F]{1,8}\.[0-9a-fA-F]{1,8}")
 _LANGUAGE = re.compile(r"([a-z]{2})(?:-([a-z]{2}))?", re.IGNORECASE)
+_WORKDAY_LANGUAGE = re.compile(r"[a-z]{2}(?:-[A-Za-z]{2})?")
 _WORKDAY_WORDS = frozenset({"cxs", "details", "job", "jobs", "wday"})
 _WORKDAY_HOST = re.compile(r"[a-z0-9-]+\.wd[0-9]{1,4}\.myworkdayjobs\.com")
 _ICIMS_PORTAL = re.compile(r"(?:[a-z]*careers|jobs)-(?P<company>[a-z0-9-]+)")
@@ -709,9 +710,10 @@ def stored_key(base_url: str) -> tuple[str, ...] | None:
     if not boards or (len(boards) > 1 and boards[0].decided_by[1].part == "query"):
         return None
     if boards[0].source_type is SourceType.WORKDAY:
-        # The adapter takes a language it does not know, such as EN-US, as the site.
+        # The adapter takes a language in another spelling (EN-US, en%2DUS) as the site.
         has_language = urlsplit(boards[0].base_url).path.count("/") > 1
-        if has_language and not stored.path.lstrip("/")[:2].islower():
+        first = stored.path.strip("/").partition("/")[0]
+        if has_language and not _WORKDAY_LANGUAGE.fullmatch(first):
             return None
     return boards[0].key
 

@@ -528,7 +528,11 @@ def test_a_stored_source_is_the_board_its_adapter_opens() -> None:
     assert stored_key(f"{embed}?for=discord") == discord
     assert stored_key(f"{embed}?for=gitlab&for=discord") is None
     assert stored_key(f"{workday}/External") == _only(f"{workday}/EN-US/External").key
-    assert stored_key(f"{workday}/EN-US/External") is None  # its adapter reads site "EN-US"
+    assert stored_key(f"{workday}/en-us/External") == _only(f"{workday}/External").key
+    for language in ("EN-US", "en-%55S", "en%2DUS", "%65n"):
+        stored = f"{workday}/{language}/External"
+        assert WorkdayAdapter._parse_board(stored)["site"] == language
+        assert stored_key(stored) is None, stored
 
 
 def test_a_link_naming_two_companies_gives_both_in_a_fixed_order() -> None:
