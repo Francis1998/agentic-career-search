@@ -138,9 +138,10 @@ SmartRecruiters is also recognised on `careers.smartrecruiters.com`, Personio on
 **"Adapter finds jobs"** is about the adapter, not about the link. We ran the adapters on public
 boards on 2026-12-31:
 
-- `yes`: it returned jobs on at least one board of that system. JazzHR did so on one of four; the
-  other three may have had no openings. Ashby and Workable build their pages in the browser too, but
-  their adapters then ask the vendor's [public list of jobs](../SUPPORTED_SOURCES.md#descriptions).
+- `yes`: it returned jobs on at least one board of that system. JazzHR did so on one of four
+  and Workable on one of three; the others may have had no openings. Ashby and Workable build their
+  pages in the browser too, but their adapters then ask the vendor's
+  [public list of jobs](../SUPPORTED_SOURCES.md#descriptions).
 - `rarely`: on most boards it returned none. These adapters look for job links in the page's HTML,
   and on these boards the HTML held none, usually because the list is built in the browser.
   Gem (2 boards), Eightfold (3), Pinpoint (1), Comeet (2), Oracle Taleo

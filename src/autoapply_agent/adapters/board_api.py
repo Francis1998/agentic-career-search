@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import Any, TypeGuard
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import httpx
@@ -43,6 +45,8 @@ _NEUTRAL_PARAMETERS = frozenset(
 """Query parameters of a board address that do not choose which jobs it shows."""
 _MAX_FIELD_CHARS = 256
 _MAX_URL_CHARS = 1024
+_MAX_ID_CHARS = 128
+"""The columns of ``Job`` hold no more."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -167,11 +171,12 @@ class BoardApiAdapter(CareerSourceAdapter):
         cancelled = CANCEL_CHECK.get()
         if cancelled is not None and await cancelled():
             return jobs
+        stop = threading.Event()
         try:
             async with asyncio.timeout(timeout_seconds):
                 body = await self._request_board(api_url, timeout_seconds)
                 # Decoding and cleaning a large board takes a while: keep the event loop free.
-                return await asyncio.to_thread(self._merge, base_url, jobs, body, max_jobs)
+                return await asyncio.to_thread(self._merge, base_url, jobs, body, max_jobs, stop)
         except (SourceAdapterError, TimeoutError) as exc:
             reason = str(exc) or f"reading {api_url} took longer than {timeout_seconds:g} seconds"
             if not jobs:
@@ -180,6 +185,8 @@ class BoardApiAdapter(CareerSourceAdapter):
                 "descriptions_unavailable adapter=%s error=%s", self.adapter_name, reason
             )
             return jobs
+        finally:
+            stop.set()  # A thread cannot be cancelled; it checks this and ends by itself.
 
     async def _request_board(self, api_url: str, timeout_seconds: float) -> bytes:
         """Fetch a list response of limited size.
@@ -215,28 +222,46 @@ class BoardApiAdapter(CareerSourceAdapter):
         return bytes(body)
 
     def _merge(
-        self, base_url: str, jobs: list[JobCandidate], body: bytes, max_jobs: int
+        self,
+        base_url: str,
+        jobs: list[JobCandidate],
+        body: bytes,
+        max_jobs: int,
+        stop: threading.Event,
     ) -> list[JobCandidate]:
         """Describe the page's jobs, or list the board's own when the page had none.
 
         Raises:
-            SourceAdapterError: If the response is not the expected JSON.
+            SourceAdapterError: If the response is not the expected JSON, or ``stop`` is set.
         """
 
+        def check(item: Any = None) -> Any:
+            if stop.is_set():
+                raise SourceAdapterError(f"reading the job list of {base_url} was stopped")
+            return item
+
         try:
-            # A Python hook makes the C decoder release the interpreter lock regularly.
-            document = json.loads(body, object_hook=lambda item: item)
+            # A Python hook also makes the C decoder release the interpreter lock regularly.
+            document = json.loads(body, object_hook=check)
         except (ValueError, RecursionError) as exc:
             raise SourceAdapterError(f"invalid JSON in the job list of {base_url}") from exc
         postings = []
         for record in self._board_records(document):
+            check()
             try:
                 posting = self._board_posting(base_url, record)
             except ValueError:  # for example a link such as "https://[bad"
                 continue
             if posting is not None:
                 postings.append(posting)
-        return self._described(base_url, jobs or self._listed(postings, max_jobs), postings)
+        by_id: dict[str, list[BoardPosting]] = {}
+        for posting in postings:
+            by_id.setdefault(posting.external_id, []).append(posting)
+        described = []
+        for job in jobs or self._listed(postings, max_jobs):
+            check()
+            described.append(self._described(base_url, job, by_id.get(job.external_id or "", [])))
+        return described
 
     def _listed(self, postings: Iterable[BoardPosting], max_jobs: int) -> list[JobCandidate]:
         """Turn the first ``max_jobs`` distinct postings into candidates."""
@@ -259,47 +284,41 @@ class BoardApiAdapter(CareerSourceAdapter):
         return list(jobs.values())
 
     def _described(
-        self, base_url: str, jobs: list[JobCandidate], postings: list[BoardPosting]
-    ) -> list[JobCandidate]:
-        """Add each job's description, and the pay it states."""
-
-        by_id: dict[str, list[BoardPosting]] = {}
-        for posting in postings:
-            by_id.setdefault(posting.external_id, []).append(posting)
-        described = []
-        for job in jobs:
-            text = description_text(
-                "\n<br>".join(self._markup_of(base_url, job, by_id.get(job.external_id or "", [])))
-            )
-            if text:
-                # Pay is often stated last, so it is read before the text is cut.
-                job = replace(
-                    job,
-                    raw={
-                        **(job.raw or {}),
-                        "description": text[:MAX_DESCRIPTION_CHARS].rstrip(),
-                    },
-                    compensation=job.compensation or compensation_from_text(text),
-                )
-            described.append(job)
-        return described
-
-    def _markup_of(
         self, base_url: str, job: JobCandidate, same_id: list[BoardPosting]
-    ) -> tuple[str, ...]:
-        """Description of the one posting that is certainly ``job``, else nothing.
+    ) -> JobCandidate:
+        """Add the description, and the pay it states, of the posting that is ``job``."""
+
+        posting = self._posting_of(base_url, job, same_id)
+        if posting is None:
+            return job
+        if job.url == posting.vendor_url:
+            job = replace(job, url=posting.url)
+        text = description_text("\n<br>".join(posting.markup))
+        if not text:
+            return job
+        return replace(
+            job,
+            raw={**(job.raw or {}), "description": text[:MAX_DESCRIPTION_CHARS].rstrip()},
+            # Pay is often stated last, so it is read before the text is cut.
+            compensation=job.compensation or compensation_from_text(text),
+        )
+
+    def _posting_of(
+        self, base_url: str, job: JobCandidate, same_id: list[BoardPosting]
+    ) -> BoardPosting | None:
+        """The one posting that is certainly ``job``, if any.
 
         An id can repeat on another company's board, and a page can link to such a board,
         so the job's link must also belong to this board.
         """
 
         if len({posting.markup for posting in same_id}) != 1:
-            return ()
+            return None
         try:
             boards = {self._tenant(base_url), *(self._tenant(item.vendor_url) for item in same_id)}
-            return same_id[0].markup if self._tenant(job.url) in boards else ()
+            return same_id[0] if self._tenant(job.url) in boards else None
         except ValueError:
-            return ()
+            return None
 
 
 def board_token(base_url: str) -> str | None:
@@ -363,6 +382,12 @@ def text_field(value: object) -> str | None:
     return " ".join(printable(value).split())[:_MAX_FIELD_CHARS] or None
 
 
+def _is_identity(value: object, max_chars: int) -> TypeGuard[str]:
+    """Whether an id or link can be stored as it is; changing it would name another job."""
+
+    return isinstance(value, str) and 0 < len(value) <= max_chars and value.isprintable()
+
+
 def build_posting(
     *,
     external_id: object,
@@ -381,9 +406,9 @@ def build_posting(
     """
 
     title_text = text_field(title)
-    if not isinstance(external_id, str) or not external_id or title_text is None:
+    if title_text is None or not _is_identity(external_id, _MAX_ID_CHARS):
         return None
-    if not isinstance(url, str) or len(url) > _MAX_URL_CHARS:
+    if not _is_identity(url, _MAX_URL_CHARS) or not _is_identity(page_url or url, _MAX_URL_CHARS):
         return None
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:

@@ -538,13 +538,12 @@ async def test_description_reaches_links_on_the_companys_own_domain(
     }
     page = '<a href="https://careers.acme.com/o/platform-engineer">Platform Engineer</a>'
     serve(_board(page, {"offers": [offer]}))
-    [job] = await _fetch(RecruiteeAdapter, RECRUITEE)
-    assert job.url == offer["careers_url"]
-    assert job.raw is not None and "Kubernetes" in str(job.raw["description"])
+    [from_page] = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert from_page.raw is not None and "Kubernetes" in str(from_page.raw["description"])
 
     serve(_board(EMPTY_PAGE, {"offers": [offer]}))
-    [job] = await _fetch(RecruiteeAdapter, RECRUITEE)
-    assert job.url == "https://acme.recruitee.com/o/platform-engineer"
+    [from_endpoint] = await _fetch(RecruiteeAdapter, RECRUITEE)
+    assert from_page.url == from_endpoint.url == "https://acme.recruitee.com/o/platform-engineer"
 
 
 @pytest.mark.parametrize(
@@ -634,6 +633,53 @@ async def test_reading_a_large_response_is_timed_and_leaves_the_event_loop_free(
     assert found.raw == {"source": "greenhouse"}
     assert elapsed < 0.5, elapsed
     assert max(pauses) < 0.25, max(pauses)
+
+
+async def test_reading_stops_when_the_time_is_up(
+    serve: Callable[[Handler], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread that kept running would hold the response and a place in the thread pool."""
+
+    read: list[object] = []
+
+    def slow(self: GreenhouseAdapter, base_url: str, record: dict[str, object]) -> None:
+        del self, base_url
+        read.append(record)
+        time.sleep(0.02)
+
+    monkeypatch.setattr(GreenhouseAdapter, "_board_posting", slow)
+    page = '<div class="opening"><a href="/acme/jobs/101">Platform Engineer</a></div>'
+    serve(_board(page, {"jobs": [{"id": number} for number in range(500)]}))
+
+    await GreenhouseAdapter(user_agent="test-agent").fetch_jobs(
+        GREENHOUSE, timeout_seconds=0.1, max_jobs=5
+    )
+    await asyncio.sleep(0.05)
+    stopped_at = len(read)
+    await asyncio.sleep(0.1)
+
+    assert 0 < len(read) == stopped_at < 100
+
+
+async def test_ids_and_links_that_cannot_be_stored_are_skipped(
+    serve: Callable[[Handler], list[str]],
+) -> None:
+    """They passed the reader and failed the whole run in the database."""
+
+    good: dict[str, object] = GREENHOUSE_API["jobs"][0]  # type: ignore[index]
+    jobs = [
+        {**good, "id": "9" * 129},
+        {**good, "id": "1\u00000"},
+        {**good, "id": "\ud83d"},
+        {**good, "absolute_url": f"{GREENHOUSE}/jobs/\ud83d"},
+        {**good, "absolute_url": f"{GREENHOUSE}/jobs/1\u0000"},
+        good,
+    ]
+    serve(_board(EMPTY_PAGE, httpx.Response(200, text=json.dumps({"jobs": jobs}))))
+
+    [job] = await _fetch(GreenhouseAdapter, GREENHOUSE)
+
+    assert job.external_id == "101"
 
 
 @pytest.mark.parametrize(
