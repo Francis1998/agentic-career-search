@@ -118,6 +118,21 @@ def is_host_or_subdomain(hostname: str | None, domain: str) -> bool:
     return host == domain or host.endswith(f".{domain}")
 
 
+def mark_remote(location: str | None) -> str:
+    """Say in the location that a posting is remote, unless it already does.
+
+    Args:
+        location: Location text, possibly missing.
+
+    Returns:
+        ``Remote - {location}``, ``Remote`` without a location, or ``location`` unchanged.
+    """
+
+    if not location:
+        return "Remote"
+    return location if "remote" in location.casefold() else f"Remote - {location}"
+
+
 def find_location_text(anchor: object, container_class_pattern: re.Pattern[str]) -> str | None:
     """Resolve a posting location from an anchor's surrounding markup.
 

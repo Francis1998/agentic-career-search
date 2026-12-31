@@ -2,49 +2,34 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
+from html import unescape
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
-    CareerSourceAdapter,
     JobCandidate,
     company_from_url,
     is_host_or_subdomain,
 )
+from autoapply_agent.adapters.board_api import (
+    BoardApiAdapter,
+    BoardPosting,
+    build_posting,
+    encode_token,
+    records,
+)
+
+_PAY_RANGE_BLOCK = re.compile(r"</div>\s*<div class=\"pay-range\">")
+"""Greenhouse's pay block: the range's name in one ``div``, its amounts in the next."""
 
 
-class GreenhouseAdapter(CareerSourceAdapter):
-    """Fetch jobs from public Greenhouse board pages."""
+class GreenhouseAdapter(BoardApiAdapter):
+    """Fetch jobs from public Greenhouse board pages, descriptions from the Job Board API."""
 
     adapter_name = "greenhouse"
-
-    def __init__(self, user_agent: str) -> None:
-        """Create adapter instance.
-
-        Args:
-            user_agent: HTTP user agent string.
-        """
-
-        self._user_agent = user_agent
-
-    async def fetch_jobs(
-        self, base_url: str, timeout_seconds: float, max_jobs: int
-    ) -> list[JobCandidate]:
-        """Fetch and parse Greenhouse jobs.
-
-        Args:
-            base_url: Greenhouse board URL.
-            timeout_seconds: Request timeout in seconds.
-            max_jobs: Maximum number of jobs.
-
-        Returns:
-            Parsed job candidates.
-        """
-
-        html = await self._request_html(base_url, timeout_seconds, self._user_agent)
-        return self._parse_html(base_url, html, max_jobs)
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Greenhouse HTML into job candidates.
@@ -108,30 +93,72 @@ class GreenhouseAdapter(CareerSourceAdapter):
 
         return jobs
 
-    @staticmethod
-    def _company(base_url: str) -> str:
-        """Name the employer of a board: its board token on Greenhouse-hosted boards.
+    def _board_api_url(self, base_url: str) -> str | None:
+        """Job Board API list; ``content=true`` is what adds the descriptions."""
 
-        ``boards.greenhouse.io/gitlab``, ``job-boards.greenhouse.io/gitlab`` and the
-        embed form ``boards.greenhouse.io/embed/job_board?for=gitlab`` all belong to
-        ``gitlab``; other (self-hosted) career sites keep the host-based identifier.
+        token = encode_token(self._board_name(base_url) or "")
+        if token is None:
+            return None
+        return f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
+
+    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
+        """Read Job Board API jobs; ``content`` is HTML that was escaped exactly once.
+
+        A pay range is put on the line of its name (``US Salary Range: $90,000 - $120,000``),
+        because an amount counts as pay only next to words that say so.
+        """
+
+        for job in records(document, "jobs"):
+            number, place, content = job.get("id"), job.get("location"), job.get("content")
+            posting = build_posting(
+                external_id=str(number) if isinstance(number, int) else number,
+                title=job.get("title"),
+                url=job.get("absolute_url"),
+                location=place.get("name") if isinstance(place, dict) else None,
+                company=self._company(base_url),
+                markup=[_PAY_RANGE_BLOCK.sub(": ", unescape(content))]
+                if isinstance(content, str)
+                else [],
+            )
+            if posting is not None:
+                yield posting
+
+    @classmethod
+    def _company(cls, base_url: str) -> str:
+        """Name the employer: the board name on Greenhouse-hosted boards, else the host.
 
         Args:
             base_url: Source URL.
 
         Returns:
-            Board token, or the host-based company identifier.
+            Board name, or the host-based company identifier.
+        """
+
+        return cls._board_name(base_url) or company_from_url(base_url)
+
+    @staticmethod
+    def _board_name(base_url: str) -> str | None:
+        """Name the board of a Greenhouse-hosted URL; None on self-hosted career sites.
+
+        ``boards.greenhouse.io/gitlab``, ``job-boards.greenhouse.io/gitlab`` and the
+        embed form ``boards.greenhouse.io/embed/job_board?for=gitlab`` all belong to
+        ``gitlab``.
+
+        Args:
+            base_url: Source URL.
+
+        Returns:
+            Board name (Greenhouse calls it the board token).
         """
 
         parsed = urlparse(base_url)
-        if is_host_or_subdomain(parsed.hostname, "greenhouse.io"):
-            board = parse_qs(parsed.query).get("for", [""])[0]
-            segments = [part for part in parsed.path.split("/") if part]
-            if not board and segments and segments[0] != "embed":
-                board = segments[0]
-            if board:
-                return board
-        return company_from_url(base_url)
+        if not is_host_or_subdomain(parsed.hostname, "greenhouse.io"):
+            return None
+        board = parse_qs(parsed.query).get("for", [""])[0]
+        segments = [part for part in parsed.path.split("/") if part]
+        if not board and segments and segments[0] != "embed":
+            board = segments[0]
+        return board or None
 
     @staticmethod
     def _looks_like_posting_href(href: str) -> bool:

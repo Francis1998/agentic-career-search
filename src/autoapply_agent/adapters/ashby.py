@@ -5,22 +5,30 @@ tracking system. Its public board renders each posting as an anchor whose
 href follows the ``/{org}/{uuid}`` shape, where ``uuid`` is the posting's
 stable identifier. This adapter targets that structure with a primary CSS
 selector and a resilient fallback that recognises posting anchors purely by
-their URL shape, mirroring the greenhouse and lever adapters.
+their URL shape, mirroring the greenhouse and lever adapters. A board drawn by
+JavaScript has no such anchors; its postings then come from Ashby's public job
+postings API, which also supplies every description.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from urllib.parse import urljoin, urlparse
+from collections.abc import Iterator, Sequence
+from urllib.parse import unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
-    CareerSourceAdapter,
     JobCandidate,
     company_from_url,
     find_location_text,
+)
+from autoapply_agent.adapters.board_api import (
+    BoardApiAdapter,
+    BoardPosting,
+    board_token,
+    build_posting,
+    records,
 )
 
 _UUID_PATTERN = re.compile(
@@ -30,36 +38,10 @@ _UUID_PATTERN = re.compile(
 _CONTAINER_CLASS_PATTERN = re.compile("posting|job", re.IGNORECASE)
 
 
-class AshbyAdapter(CareerSourceAdapter):
+class AshbyAdapter(BoardApiAdapter):
     """Fetch jobs from public Ashby job board pages."""
 
     adapter_name = "ashby"
-
-    def __init__(self, user_agent: str) -> None:
-        """Create adapter instance.
-
-        Args:
-            user_agent: HTTP user agent string.
-        """
-
-        self._user_agent = user_agent
-
-    async def fetch_jobs(
-        self, base_url: str, timeout_seconds: float, max_jobs: int
-    ) -> list[JobCandidate]:
-        """Fetch and parse Ashby jobs.
-
-        Args:
-            base_url: Ashby board URL.
-            timeout_seconds: Request timeout in seconds.
-            max_jobs: Maximum number of jobs.
-
-        Returns:
-            Parsed job candidates.
-        """
-
-        html = await self._request_html(base_url, timeout_seconds, self._user_agent)
-        return self._parse_html(base_url, html, max_jobs)
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Ashby board HTML into job candidates.
@@ -109,6 +91,33 @@ class AshbyAdapter(CareerSourceAdapter):
                 break
 
         return jobs
+
+    def _board_api_url(self, base_url: str) -> str | None:
+        """Job postings API of a board hosted on ``jobs.ashbyhq.com``."""
+
+        board = board_token(base_url)
+        if (urlparse(base_url).hostname or "").lower() != "jobs.ashbyhq.com" or board is None:
+            return None
+        return f"https://api.ashbyhq.com/posting-api/job-board/{board}"
+
+    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
+        """Read listed jobs; ``isRemote`` is also true for hybrid jobs, so it is not used."""
+
+        for job in records(document, "jobs"):
+            url = job.get("jobUrl")
+            if job.get("isListed") is False or not isinstance(url, str):
+                continue
+            posting = build_posting(
+                external_id=self._extract_external_id(url),
+                title=job.get("title"),
+                url=url,
+                location=job.get("location"),
+                company=unquote(board_token(base_url) or ""),
+                markup=[job.get("descriptionHtml")],
+                remote=job.get("workplaceType") == "Remote",
+            )
+            if posting is not None:
+                yield posting
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:

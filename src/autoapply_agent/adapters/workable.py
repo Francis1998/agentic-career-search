@@ -6,58 +6,40 @@ follows the ``/{company}/j/{shortcode}`` shape, where ``shortcode`` is the
 posting's stable identifier (an uppercase alphanumeric token). This adapter
 targets that structure with a primary CSS selector and a resilient fallback
 that recognises posting anchors purely by their URL shape, mirroring the
-greenhouse, lever, and ashby adapters.
+greenhouse, lever, and ashby adapters. A board drawn by JavaScript has no such
+anchors; its postings then come from Workable's public account endpoint, which also
+supplies every description.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
-    CareerSourceAdapter,
     JobCandidate,
     company_from_url,
     find_location_text,
+)
+from autoapply_agent.adapters.board_api import (
+    BoardApiAdapter,
+    BoardPosting,
+    board_token,
+    build_posting,
+    records,
 )
 
 _SHORTCODE_PATTERN = re.compile(r"^[0-9A-Z]{6,}$")
 _CONTAINER_CLASS_PATTERN = re.compile("posting|job|opening", re.IGNORECASE)
 
 
-class WorkableAdapter(CareerSourceAdapter):
+class WorkableAdapter(BoardApiAdapter):
     """Fetch jobs from public Workable job board pages."""
 
     adapter_name = "workable"
-
-    def __init__(self, user_agent: str) -> None:
-        """Create adapter instance.
-
-        Args:
-            user_agent: HTTP user agent string.
-        """
-
-        self._user_agent = user_agent
-
-    async def fetch_jobs(
-        self, base_url: str, timeout_seconds: float, max_jobs: int
-    ) -> list[JobCandidate]:
-        """Fetch and parse Workable jobs.
-
-        Args:
-            base_url: Workable board URL.
-            timeout_seconds: Request timeout in seconds.
-            max_jobs: Maximum number of jobs.
-
-        Returns:
-            Parsed job candidates.
-        """
-
-        html = await self._request_html(base_url, timeout_seconds, self._user_agent)
-        return self._parse_html(base_url, html, max_jobs)
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Workable board HTML into job candidates.
@@ -107,6 +89,37 @@ class WorkableAdapter(CareerSourceAdapter):
                 break
 
         return jobs
+
+    def _board_api_url(self, base_url: str) -> str | None:
+        """Public account endpoint; ``details=true`` is what adds the descriptions."""
+
+        account = board_token(base_url)
+        if (urlparse(base_url).hostname or "").lower() != "apply.workable.com" or account in (
+            None,
+            "api",
+            "j",
+        ):
+            return None
+        return f"https://www.workable.com/api/accounts/{account}?details=true"
+
+    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
+        """Read the account's published jobs; the account names the employer."""
+
+        jobs = records(document, "jobs")
+        company = document.get("name") if isinstance(document, dict) else None
+        for job in jobs:
+            place = [job.get(part) for part in ("city", "state", "country")]
+            posting = build_posting(
+                external_id=job.get("shortcode"),
+                title=job.get("title"),
+                url=job.get("url"),
+                location=", ".join(part for part in place if isinstance(part, str) and part),
+                company=company or company_from_url(base_url),
+                markup=[job.get("description")],
+                remote=job.get("telecommuting") is True,
+            )
+            if posting is not None:
+                yield posting
 
     @classmethod
     def _is_posting_href(cls, href: str | None) -> bool:

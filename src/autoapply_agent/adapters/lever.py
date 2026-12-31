@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from html import escape
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from autoapply_agent.adapters.base import (
-    CareerSourceAdapter,
     JobCandidate,
     company_from_url,
     is_host_or_subdomain,
+    mark_remote,
+)
+from autoapply_agent.adapters.board_api import (
+    BoardApiAdapter,
+    BoardPosting,
+    board_token,
+    build_posting,
+    records,
 )
 
 _POSTING_ID_PATTERN = re.compile(
@@ -21,36 +29,10 @@ _POSTING_ID_PATTERN = re.compile(
 )
 
 
-class LeverAdapter(CareerSourceAdapter):
-    """Fetch jobs from public Lever postings pages."""
+class LeverAdapter(BoardApiAdapter):
+    """Fetch jobs from public Lever postings pages, descriptions from the Postings API."""
 
     adapter_name = "lever"
-
-    def __init__(self, user_agent: str) -> None:
-        """Create adapter instance.
-
-        Args:
-            user_agent: HTTP user agent string.
-        """
-
-        self._user_agent = user_agent
-
-    async def fetch_jobs(
-        self, base_url: str, timeout_seconds: float, max_jobs: int
-    ) -> list[JobCandidate]:
-        """Fetch and parse Lever jobs.
-
-        Args:
-            base_url: Lever source URL.
-            timeout_seconds: Request timeout in seconds.
-            max_jobs: Maximum number of jobs.
-
-        Returns:
-            Parsed job candidates.
-        """
-
-        html = await self._request_html(base_url, timeout_seconds, self._user_agent)
-        return self._parse_html(base_url, html, max_jobs)
 
     def _parse_html(self, base_url: str, html: str, max_jobs: int) -> list[JobCandidate]:
         """Parse Lever postings HTML.
@@ -135,6 +117,40 @@ class LeverAdapter(CareerSourceAdapter):
 
         return jobs
 
+    def _board_api_url(self, base_url: str) -> str | None:
+        """Postings API list of the site, on the instance (global or EU) that hosts it."""
+
+        api_host = {"jobs.lever.co": "api.lever.co", "jobs.eu.lever.co": "api.eu.lever.co"}.get(
+            (urlparse(base_url).hostname or "").lower()
+        )
+        site = board_token(base_url)
+        if api_host is None or site is None:
+            return None
+        return f"https://{api_host}/v0/postings/{site}?mode=json"
+
+    def _board_postings(self, base_url: str, document: object) -> Iterator[BoardPosting]:
+        """Read Postings API jobs: description, titled lists, closing text, pay text."""
+
+        for job in records(document):
+            categories, sections = job.get("categories"), job.get("lists")
+            markup = [job.get("description")]
+            for section in sections if isinstance(sections, list) else []:
+                if isinstance(section, dict):
+                    heading = section.get("text")
+                    markup.append(escape(heading) if isinstance(heading, str) else None)
+                    markup.append(section.get("content"))
+            posting = build_posting(
+                external_id=job.get("id"),
+                title=job.get("text"),
+                url=job.get("hostedUrl"),
+                location=categories.get("location") if isinstance(categories, dict) else None,
+                company=self._company(base_url),
+                markup=[*markup, job.get("additional"), job.get("salaryDescription")],
+                remote=job.get("workplaceType") == "remote",
+            )
+            if posting is not None:
+                yield posting
+
     @staticmethod
     def _apply_workplace(location: str | None, workplace: str) -> str | None:
         """Fold Lever's ``Remote`` workplace label into the posting location.
@@ -157,11 +173,7 @@ class LeverAdapter(CareerSourceAdapter):
 
         if workplace.strip(" \u00a0\u2014\u2013-").casefold() != "remote":
             return location
-        if not location:
-            return "Remote"
-        if "remote" in location.casefold():
-            return location
-        return f"Remote - {location}"
+        return mark_remote(location)
 
     @staticmethod
     def _company(base_url: str) -> str:
